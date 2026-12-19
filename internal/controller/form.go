@@ -206,6 +206,7 @@ func (s *shareChangeInputForm) FromForm(r *http.Request) error {
 		return err
 	}
 	s.EventID, s.OffsetEventID = r.FormValue("event_id"), r.FormValue("offset_event_id")
+	s.CashAccountID = r.FormValue("cash_account_id")
 	if err := shttp.Parse(&s.DeltaShares, shttp.ParseFloat, r.FormValue("delta_shares"), 0.0); err != nil {
 		return fmt.Errorf("parsing delta_shares: %w", err)
 	}
