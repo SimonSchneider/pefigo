@@ -74,8 +74,12 @@ type plans struct {
 	startupShareAccounts map[string]StartupShareAccount
 	// startupShares are the placed Startup Share accounts, by account ID, with their placed investment
 	// rounds and share changes, and their Options but those funded by a left-out Account. A share change
-	// whose Cash Account is left out is marked so.
+	// after the Forecast Start whose Cash Account is left out is left out too.
 	startupShares map[string]*startupShares
+	// forecastStart is the Forecast Start, the same however the Events are placed, and hasForecastStart
+	// is false when there is no Forecast.
+	forecastStart    date.Date
+	hasForecastStart bool
 }
 
 // sortByDayAndID orders entries by the day and ID key gives each: stored offsets don't sort as the days
@@ -198,7 +202,7 @@ func (p *plans) bill(id string) (Bill, bool) {
 // placeEntries places stored as placements say. It knows how to place each type of entry, and
 // nothing about why the Events are placed where they are.
 func placeEntries(events []Event, stored storedEntries, placements EventPlacements) (*plans, error) {
-	p := &plans{leftOutAccounts: make(map[string]bool)}
+	p := &plans{leftOutAccounts: make(map[string]bool), forecastStart: stored.forecastStart, hasForecastStart: stored.hasForecastStart}
 	own := make(map[string]date.Date, len(events))
 	at := make(map[string]date.Date, len(events))
 	for _, ev := range events {
@@ -396,8 +400,10 @@ func placeSalaries(p *plans, stored storedEntries, placed func(eventID *string) 
 
 // placeStartupShares places the Startup Share accounts of stored that p keeps, with the investment
 // rounds and share changes whose Events placed places. An Option funded by a left-out Account is left
-// out with it, as a Transfer Template from it is. A share change whose Cash Account is left out is
-// marked: a Forecast leaves it out too, unless it is in the Snapshots already (see growthOn).
+// out with it, as a Transfer Template from it is. So is a share change after the Forecast Start whose
+// Cash Account is left out: its shares are neither bought nor sold, in a Forecast and wherever else the
+// plans say what the account holds. One on or before the Forecast Start is taken to be in the Snapshots,
+// so its Cash Account plays no part and it stays.
 func placeStartupShares(p *plans, stored storedEntries, placed func(eventID *string) (date.Date, bool)) {
 	p.startupShareAccounts = make(map[string]StartupShareAccount, len(stored.startupShareAccounts))
 	p.startupShares = make(map[string]*startupShares, len(stored.startupShareAccounts))
@@ -418,7 +424,9 @@ func placeStartupShares(p *plans, stored storedEntries, placed func(eventID *str
 		day, ok := placed(row.EventID)
 		if ss := p.startupShares[row.AccountID]; ok && ss != nil {
 			c := shareChangeFromDB(row, day)
-			c.cashAccountLeftOut = p.leftOutAccounts[c.CashAccountID]
+			if p.leftOutAccounts[c.CashAccountID] && p.hasForecastStart && c.Date.After(p.forecastStart) {
+				continue
+			}
 			ss.shareChanges = append(ss.shareChanges, c)
 		}
 	}

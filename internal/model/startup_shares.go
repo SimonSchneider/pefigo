@@ -81,8 +81,6 @@ type ShareChange struct {
 	TotalPrice float64
 	// CashAccountID is the share change's Cash Account, or "" without one.
 	CashAccountID string
-	// cashAccountLeftOut marks a placed share change whose Cash Account the plans leave out.
-	cashAccountLeftOut bool
 	// EventID is the Event the share change is in, or "" in the Baseline. In an Event its date is
 	// stored as days after the Event's date.
 	EventID   string
@@ -668,10 +666,8 @@ func (ss *startupShares) growthOn(day date.Date) *finance.StartupGrowth {
 		}
 	}
 	// A share change on or before day is taken to be in the Snapshots, so its Cash Account plays no part.
-	// A later one whose Cash Account is left out is left out with it, as an Option funded by it is: its
-	// shares are neither bought nor sold.
 	for _, c := range ss.shareChanges {
-		if c.Date.After(day) && !c.cashAccountLeftOut {
+		if c.Date.After(day) {
 			growth.ShareChanges[c.Date] = append(growth.ShareChanges[c.Date], finance.StartupGrowthShareChange{
 				DeltaShares:   uncertain.NewFixed(c.DeltaShares),
 				TotalPrice:    uncertain.NewFixed(c.TotalPrice),

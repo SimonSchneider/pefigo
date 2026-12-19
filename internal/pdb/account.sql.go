@@ -343,6 +343,26 @@ func (q *Queries) GetInvestmentRound(ctx context.Context, id string) (Investment
 	return i, err
 }
 
+const getLatestSnapshotDate = `-- name: GetLatestSnapshotDate :one
+SELECT s.date
+FROM account_snapshot s
+WHERE s.account_id NOT IN (
+    SELECT ssa.account_id
+    FROM startup_share_account ssa
+  )
+ORDER BY s.date DESC
+LIMIT 1
+`
+
+// Returns the date of the latest snapshot of an account other than a Startup Share account, whose
+// snapshots are ignored: the day the Forecast Start is found from. No row without one.
+func (q *Queries) GetLatestSnapshotDate(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getLatestSnapshotDate)
+	var date int64
+	err := row.Scan(&date)
+	return date, err
+}
+
 const getShareChange = `-- name: GetShareChange :one
 SELECT id, account_id, date, delta_shares, total_price, created_at, updated_at, event_id, cash_account_id
 FROM share_change
