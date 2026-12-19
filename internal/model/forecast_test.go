@@ -322,12 +322,13 @@ func TestForecastMovesWhatSharesCostAndBringInThroughTheirCashAccount(t *testing
 
 	rec := forecastWith(t, svc, model.PredictionParams{Duration: ptr(60 * date.Day), Samples: ptr[int64](1), Quantile: ptr(0.0), SnapshotInterval: "*-*-10", GroupBy: model.GroupByNone})
 
-	// The 40 shares sold for 20 000 cost 10 each: of the gain of 19 600, 30% is tax, and 14 120 is paid
-	// in. The 20 bought cost 400.
+	// The 40 shares are sold at the round's 1 000 each, whatever total price was entered: 40 000. They
+	// cost 10 each, so of the gain of 39 600, 30% is tax, and 28 120 is paid in. The 20 bought cost the
+	// 400 entered.
 	expectPoints(t, rec.pointsOf(checking.ID),
 		point(checking.ID, "2021-02-10", 1000),
-		point(checking.ID, "2021-03-10", 15120),
-		point(checking.ID, "2021-04-10", 14720),
+		point(checking.ID, "2021-03-10", 29120),
+		point(checking.ID, "2021-04-10", 28720),
 	)
 	// 100 shares that cost 1 000, then 60 that cost 600, then 80 that cost 1 000, each worth 500 after
 	// the discount and less 30% of the gain.

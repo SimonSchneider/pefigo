@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/SimonSchneider/goslu/date"
 	"github.com/SimonSchneider/pefigo/internal/model"
 )
 
@@ -211,22 +212,44 @@ func TestAShareChangeWithANegativeTotalPriceOrItsOwnAccountAsCashAccountIsInvali
 	}
 }
 
-func TestSharesBoughtBackAfterSellingMoreThanWereOwnedCostNothingWhileNoneAreOwned(t *testing.T) {
-	svc := newTestService(t)
-	startup := mustAccount(t, svc, "Startup")
-	mustStartupShareAccount(t, svc, startup.ID,
-		[]model.InvestmentRoundInput{{Date: mustParseDate("2021-01-01"), Valuation: 1e6, PreMoneyShares: 1000}},
-		[]model.ShareChangeInput{
-			{Date: mustParseDate("2021-01-01"), DeltaShares: -10},
-			{Date: mustParseDate("2021-02-01"), DeltaShares: 10, TotalPrice: 100},
+// Nothing checks that the shares sold are owned. Shares bought once none are owned cost what that
+// purchase paid per share: no earlier cost is carried over, and the part of the purchase that only
+// makes up for shares sold but never owned costs nothing.
+func TestSharesBoughtOnceNoneAreOwnedCostWhatThatPurchasePaidPerShare(t *testing.T) {
+	type change struct{ shares, totalPrice float64 }
+	for name, tc := range map[string]struct {
+		changes             []change
+		owned, costPerShare float64
+	}{
+		"sold to zero, then 10 bought for 500: 10 owned at 50 each": {
+			changes: []change{{100, 100}, {-100, 0}, {10, 500}}, owned: 10, costPerShare: 50,
 		},
-	)
+		"10 sold that were never owned, then 10 bought for 100: none owned, at no cost": {
+			changes: []change{{-10, 0}, {10, 100}}, owned: 0, costPerShare: 0,
+		},
+		"10 sold that were never owned, then 30 bought for 300: 20 owned at 10 each": {
+			changes: []change{{-10, 0}, {30, 300}}, owned: 20, costPerShare: 10,
+		},
+		"10 bought for 100, 30 sold, then 25 bought for 100: 5 owned at 4 each": {
+			changes: []change{{10, 100}, {-30, 0}, {25, 100}}, owned: 5, costPerShare: 4,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := newTestService(t)
+			startup := mustAccount(t, svc, "Startup")
+			changes := make([]model.ShareChangeInput, len(tc.changes))
+			for i, c := range tc.changes {
+				changes[i] = model.ShareChangeInput{Date: mustParseDate("2021-01-01").Add(date.Duration(i) * date.Day), DeltaShares: c.shares, TotalPrice: c.totalPrice}
+			}
+			mustStartupShareAccount(t, svc, startup.ID, []model.InvestmentRoundInput{{Date: mustParseDate("2021-01-01"), Valuation: 1e6, PreMoneyShares: 1000}}, changes)
 
-	page, err := svc.GetAccountEditPageData(t.Context(), startup.ID, nil)
-	if err != nil {
-		t.Fatalf("account edit page: %v", err)
-	}
-	if got := page.DerivedStartupShareSummary; got.SharesOwned != 0 || got.AvgPurchasePricePerShare != 0 {
-		t.Errorf("expected no shares owned, at no cost per share, got %+v", got)
+			page, err := svc.GetAccountEditPageData(t.Context(), startup.ID, nil)
+			if err != nil {
+				t.Fatalf("account edit page: %v", err)
+			}
+			if got := page.DerivedStartupShareSummary; got.SharesOwned != tc.owned || got.AvgPurchasePricePerShare != tc.costPerShare {
+				t.Errorf("expected %v shares owned that cost %v each, got %+v", tc.owned, tc.costPerShare, got)
+			}
+		})
 	}
 }
