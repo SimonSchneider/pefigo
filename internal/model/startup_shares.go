@@ -77,7 +77,8 @@ type ShareChange struct {
 	AccountID   string
 	Date        date.Date
 	DeltaShares float64
-	// TotalPrice is what the shares bought cost, or what the shares sold brought in.
+	// TotalPrice is the real price paid for the shares bought, or received for the shares sold. A sale
+	// after the Forecast Start has none yet: a Forecast pays it at the valuation on its day instead.
 	TotalPrice float64
 	// CashAccountID is the share change's Cash Account, or "" without one.
 	CashAccountID string
@@ -219,8 +220,8 @@ type ShareChangeInput struct {
 	OffsetEventID string
 }
 
-// check rejects a negative total price: what shares sold brought in is given as a positive amount, as
-// what shares bought cost is. It rejects the account itself as its Cash Account.
+// check rejects a negative total price: the price received for shares sold is given as a positive
+// amount, as the price paid for shares bought is. It rejects the account itself as its Cash Account.
 func (inp ShareChangeInput) check() error {
 	if inp.TotalPrice < 0 {
 		return fmt.Errorf("%w: total price %v is negative", ErrInvalidInput, inp.TotalPrice)

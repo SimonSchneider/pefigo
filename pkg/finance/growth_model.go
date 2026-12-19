@@ -166,7 +166,8 @@ func (s *StartupGrowth) Apply(ucfg *uncertain.Config, day date.Date, entities ma
 			if delta := sc.DeltaShares.Mean(); delta > 0 {
 				cashAccount.moveAfterGrowth(sc.TotalPrice, true)
 			} else if delta < 0 {
-				// The tax on a sale's gain is paid on the day, out of what the sale brought in.
+				// The shares are sold at the price per share on the day, without the valuation discount.
+				// The tax on the gain is paid on the day, out of what the sale brings in.
 				proceeds := s.pricePerShare(ucfg).Mul(ucfg, uncertain.NewFixed(0).Sub(ucfg, sc.DeltaShares))
 				cashAccount.moveAfterGrowth(s.afterTax(ucfg, proceeds, soldCost), false)
 			}
