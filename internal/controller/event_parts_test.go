@@ -138,3 +138,48 @@ func TestStartupShareFormsPutRoundsAndShareChangesInAnEventInDaysAfterItsDate(t 
 		}
 	}
 }
+
+func TestAShareChangesFormSavesAndShowsItsCashAccount(t *testing.T) {
+	svc, srv := newSettingsServer(t)
+	ctx := t.Context()
+	exit, err := svc.UpsertEvent(ctx, model.EventInput{Name: "Exit", Date: mustDate(t, "2028-03-01")})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+	checking, err := svc.UpsertAccount(ctx, model.AccountInput{Name: "Checking"})
+	if err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	location := postForm(t, srv, "/accounts/", url.Values{"name": {"Startup Co"}, "account_form_mode": {"startup"}})
+	accountID := strings.Split(location, "/")[2]
+	saleForm := url.Values{"account_id": {accountID}, "date": {"2028-03-11"}, "delta_shares": {"-40"}, "total_price": {"20000"}, "cash_account_id": {checking.ID}}
+	postForm(t, srv, "/share-changes/", saleForm)
+
+	changes, err := svc.ListShareChanges(ctx, accountID)
+	if err != nil || len(changes) != 1 || changes[0].CashAccountID != checking.ID {
+		t.Fatalf("expected a share change with Checking as its Cash Account, got %+v (%v)", changes, err)
+	}
+	page := getPage(t, srv, location)
+	for _, want := range []string{`name="cash_account_id"`, `value="` + checking.ID + `" selected`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("expected the account page to give %s", want)
+		}
+	}
+
+	// Its form puts it in the Exit with every field it shows, its Cash Account too.
+	saleForm.Set("id", changes[0].ID)
+	saleForm.Set("event_id", exit.ID)
+	postForm(t, srv, "/share-changes/", saleForm)
+	changes, err = svc.ListShareChanges(ctx, accountID)
+	if err != nil || len(changes) != 1 || changes[0].EventID != exit.ID || changes[0].CashAccountID != checking.ID {
+		t.Fatalf("expected the share change in the Exit, still with Checking as its Cash Account, got %+v (%v)", changes, err)
+	}
+
+	// Saved without one, it has none.
+	saleForm.Set("cash_account_id", "")
+	postForm(t, srv, "/share-changes/", saleForm)
+	changes, err = svc.ListShareChanges(ctx, accountID)
+	if err != nil || len(changes) != 1 || changes[0].CashAccountID != "" {
+		t.Fatalf("expected the share change without a Cash Account, got %+v (%v)", changes, err)
+	}
+}

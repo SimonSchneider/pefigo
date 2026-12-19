@@ -105,3 +105,58 @@ func TestAnOptionFundedByALeftOutAccountIsLeftOutOfTheForecast(t *testing.T) {
 	// The unplanned Sabbatical leaves out Bridge loan and the Option it funds: Startup keeps its 10 shares.
 	expectPoints(t, rec.pointsOf(startup.ID), point(startup.ID, "2021-02-10", 10000), point(startup.ID, "2021-03-10", 10000))
 }
+
+func TestAShareChangeAfterTheForecastStartWhoseCashAccountIsLeftOutIsLeftOutEverywhere(t *testing.T) {
+	svc := newTestService(t)
+	ctx := t.Context()
+	checking := mustAccount(t, svc, "Checking")
+	sabbatical := mustEvent(t, svc, model.EventInput{Name: "Sabbatical", Date: mustParseDate("2021-01-01"), Planned: ptr(false)})
+	bridge := mustEventAccount(t, svc, "Bridge loan", sabbatical.ID)
+	// 30% of a gain is tax, and the shares held are valued at half the round's 1 000 each.
+	startup := mustTaxedStartup(t, svc, 0.3, 0.5,
+		model.ShareChangeInput{Date: mustParseDate("2021-01-01"), DeltaShares: 10, TotalPrice: 100, CashAccountID: bridge.ID},
+		model.ShareChangeInput{Date: mustParseDate("2021-03-01"), DeltaShares: 20, TotalPrice: 200, CashAccountID: bridge.ID},
+		model.ShareChangeInput{Date: mustParseDate("2021-03-05"), DeltaShares: -5, CashAccountID: bridge.ID},
+	)
+	mustSnapshot(t, svc, checking.ID, mustParseDate("2021-02-10"), 100_000)
+	params := model.PredictionParams{Duration: ptr(30 * date.Day), Samples: ptr[int64](1), Quantile: ptr(0.0), SnapshotInterval: "*-*-10", GroupBy: model.GroupByNone}
+	// expectHeldToday expects the account's page and its current balance to show the shares as held today.
+	expectHeldToday := func(shares, balance float64) {
+		t.Helper()
+		page, err := svc.GetAccountEditPageData(ctx, startup.ID, nil)
+		if err != nil {
+			t.Fatalf("account edit page: %v", err)
+		}
+		if got := page.DerivedStartupShareSummary; got.SharesOwned != shares || got.AvgPurchasePricePerShare != 10 {
+			t.Errorf("expected the page to show %v shares that cost 10 each, got %+v", shares, got)
+		}
+		accounts, err := svc.ListAccountsDetailed(ctx, date.Today())
+		if err != nil {
+			t.Fatalf("list accounts: %v", err)
+		}
+		for _, acc := range accounts {
+			if acc.ID == startup.ID && (acc.LastSnapshot == nil || !approxEqual(acc.LastSnapshot.Balance.Mean(), balance, 1e-6)) {
+				t.Errorf("expected Startup's current balance to be %v, got %+v", balance, acc.LastSnapshot)
+			}
+		}
+	}
+
+	rec := forecastWith(t, svc, params)
+
+	// The unplanned Sabbatical leaves out Bridge loan, and with it the purchase and the sale after the
+	// Forecast Start that it would pay for and be paid: Startup keeps its 10 shares, in the Forecast, on
+	// its page and in its current balance alike. Those 10 were bought before the Forecast Start, where
+	// their Cash Account plays no part. They are worth 5 000 less 30% of the gain over the 100 they cost.
+	expectPoints(t, rec.pointsOf(startup.ID), point(startup.ID, "2021-02-10", 3530), point(startup.ID, "2021-03-10", 3530))
+	expectPoints(t, rec.pointsOf(checking.ID), point(checking.ID, "2021-02-10", 100_000), point(checking.ID, "2021-03-10", 100_000))
+	expectHeldToday(10, 3530)
+
+	// With the Sabbatical planned, Bridge loan pays the 200 and is paid for the 5 shares sold at 1 000
+	// each: 5 000 less 30% of the gain over the 50 they cost, 3 515. The 25 shares left cost 250 and are
+	// worth 12 500 less 30% of the gain.
+	mustEvent(t, svc, model.EventInput{ID: sabbatical.ID, Name: sabbatical.Name, Date: sabbatical.Date, Planned: ptr(true)})
+	rec = forecastWith(t, svc, params)
+	expectPoints(t, rec.pointsOf(startup.ID), point(startup.ID, "2021-02-10", 3530), point(startup.ID, "2021-03-10", 8825))
+	expectPoints(t, rec.pointsOf(bridge.ID), point(bridge.ID, "2021-02-10", 0), point(bridge.ID, "2021-03-10", 3315))
+	expectHeldToday(25, 8825)
+}

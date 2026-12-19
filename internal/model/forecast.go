@@ -2,6 +2,8 @@ package model
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/SimonSchneider/goslu/date"
@@ -55,13 +57,6 @@ func (s *Service) loadForecast(ctx context.Context, placements EventPlacements) 
 	if err := schedule.checkRecurrences(); err != nil {
 		return nil, err
 	}
-	settings, err := s.GetForecastSettings(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err := settings.checkStartDays(); err != nil {
-		return nil, fmt.Errorf("the stored Forecast Settings: %w", err)
-	}
 	f := &forecast{
 		events:        p.events,
 		accounts:      p.accounts,
@@ -71,21 +66,14 @@ func (s *Service) loadForecast(ctx context.Context, placements EventPlacements) 
 		sweParams:     sweParams,
 		schedule:      schedule,
 	}
+	if f.start, f.hasStart, err = s.loadForecastStart(ctx); err != nil {
+		return nil, err
+	}
 	// A Startup Share account's balance is derived, so its Snapshots are ignored.
 	for _, row := range snapshotRows {
-		if _, ok := p.startupShareAccounts[row.AccountID]; ok {
-			continue
+		if _, ok := p.startupShareAccounts[row.AccountID]; !ok && !p.leftOutAccounts[row.AccountID] {
+			f.snapshots[row.AccountID] = append(f.snapshots[row.AccountID], accountSnapshotFromDB(row))
 		}
-		snap := accountSnapshotFromDB(row)
-		if !f.hasStart || snap.Date.After(f.start) {
-			f.start, f.hasStart = snap.Date, true
-		}
-		if !p.leftOutAccounts[row.AccountID] {
-			f.snapshots[row.AccountID] = append(f.snapshots[row.AccountID], snap)
-		}
-	}
-	if f.hasStart {
-		f.start = firstForecastStartDay(f.start, settings.StartDays)
 	}
 	growthModels := make(map[string]GrowthModels)
 	for _, gm := range p.growthModels {
@@ -102,6 +90,26 @@ func (s *Service) loadForecast(ctx context.Context, placements EventPlacements) 
 		f.growthModels[acc.ID] = growth
 	}
 	return f, nil
+}
+
+// loadForecastStart is the Forecast Start: the first of the Forecast Start Days on or after the latest
+// Snapshot of any account but a Startup Share account, whose Snapshots are ignored. ok is false without
+// such a Snapshot: there is no Forecast.
+func (s *Service) loadForecastStart(ctx context.Context) (start date.Date, ok bool, err error) {
+	settings, err := s.GetForecastSettings(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	if err := settings.checkStartDays(); err != nil {
+		return 0, false, fmt.Errorf("the stored Forecast Settings: %w", err)
+	}
+	latest, err := s.q.GetLatestSnapshotDate(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	} else if err != nil {
+		return 0, false, fmt.Errorf("getting the latest snapshot: %w", err)
+	}
+	return firstForecastStartDay(date.Date(latest), settings.StartDays), true, nil
 }
 
 // firstForecastStartDay is the first of startDays on or after latest, the latest Snapshot's day. The

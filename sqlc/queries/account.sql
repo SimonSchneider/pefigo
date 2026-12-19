@@ -55,6 +55,17 @@ SELECT *
 FROM account_snapshot
 ORDER BY account_id,
   date;
+-- name: GetLatestSnapshotDate :one
+-- Returns the date of the latest snapshot of an account other than a Startup Share account, whose
+-- snapshots are ignored: the day the Forecast Start is found from. No row without one.
+SELECT s.date
+FROM account_snapshot s
+WHERE s.account_id NOT IN (
+    SELECT ssa.account_id
+    FROM startup_share_account ssa
+  )
+ORDER BY s.date DESC
+LIMIT 1;
 -- name: UpsertSnapshot :one
 INSERT INTO account_snapshot (account_id, date, balance)
 VALUES (?, ?, ?) ON CONFLICT (account_id, date) DO
@@ -310,16 +321,18 @@ INSERT INTO share_change (
     date,
     delta_shares,
     total_price,
+    cash_account_id,
     event_id,
     created_at,
     updated_at
   )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO
 UPDATE
 SET account_id = EXCLUDED.account_id,
   date = EXCLUDED.date,
   delta_shares = EXCLUDED.delta_shares,
   total_price = EXCLUDED.total_price,
+  cash_account_id = EXCLUDED.cash_account_id,
   event_id = EXCLUDED.event_id,
   updated_at = EXCLUDED.updated_at
 RETURNING *;

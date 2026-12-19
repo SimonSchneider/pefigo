@@ -350,15 +350,17 @@ func (v *AccountsView) GetAccountType(typeID string) AccountTypeWithFilter {
 }
 
 type AccountEditView struct {
-	Account                    Account
-	Accounts                   []Account
-	Events                     []Event
-	GrowthModels               []GrowthModel
-	AccountTypes               AccountTypesWithFilter
-	Categories                 []TransferTemplateCategory
-	StartupShareAccount        *StartupShareAccount
-	InvestmentRounds           []InvestmentRound
-	ShareChanges               []ShareChange
+	Account             Account
+	Accounts            []Account
+	Events              []Event
+	GrowthModels        []GrowthModel
+	AccountTypes        AccountTypesWithFilter
+	Categories          []TransferTemplateCategory
+	StartupShareAccount *StartupShareAccount
+	InvestmentRounds    []InvestmentRound
+	ShareChanges        []ShareChange
+	// CashAccounts are the accounts a share change of the account may have as its Cash Account.
+	CashAccounts               []Account
 	Options                    []StartupShareOption
 	DerivedStartupShareSummary *DerivedStartupShareSummary
 }
@@ -483,6 +485,14 @@ func rowsOf[R any](rows []R, accountID string, accountOf func(R) string) []R {
 	return slices.DeleteFunc(slices.Clone(rows), func(r R) bool { return accountOf(r) != accountID })
 }
 
+// cashAccountsOf are the accounts that may be a share change's Cash Account: every account but the
+// Startup Share accounts, whose balance is derived from their shares.
+func cashAccountsOf(accounts []Account, startupShareAccounts []pdb.StartupShareAccount) []Account {
+	return slices.DeleteFunc(slices.Clone(accounts), func(acc Account) bool {
+		return slices.ContainsFunc(startupShareAccounts, func(ssa pdb.StartupShareAccount) bool { return ssa.AccountID == acc.ID })
+	})
+}
+
 // GetAccountEditPageData is the page of the account accountID: its growth models, and for a Startup
 // Share account its investment rounds and share changes, each at its own Event's date, as their forms
 // edit them, and what it holds today, as the plans of its Event show it.
@@ -508,6 +518,7 @@ func (s *Service) GetAccountEditPageData(ctx context.Context, accountID string, 
 		ssa := startupShareAccountFromDB(pl.stored.startupShareAccounts[j])
 		v.StartupShareAccount = &ssa
 		v.InvestmentRounds = investmentRoundsOf(rowsOf(pl.stored.investmentRounds, accountID, func(r pdb.InvestmentRound) string { return r.AccountID }), dates)
+		v.CashAccounts = cashAccountsOf(accs, pl.stored.startupShareAccounts)
 		v.ShareChanges = shareChangesOf(rowsOf(pl.stored.shareChanges, accountID, func(c pdb.ShareChange) string { return c.AccountID }), dates)
 		v.Options = startupShareOptionsOf(rowsOf(pl.stored.startupShareOptions, accountID, func(o pdb.StartupShareOption) string { return o.AccountID }))
 		if v.DerivedStartupShareSummary, err = pl.startupShareSummary(v.Account, date.Today()); err != nil {

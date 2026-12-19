@@ -343,8 +343,28 @@ func (q *Queries) GetInvestmentRound(ctx context.Context, id string) (Investment
 	return i, err
 }
 
+const getLatestSnapshotDate = `-- name: GetLatestSnapshotDate :one
+SELECT s.date
+FROM account_snapshot s
+WHERE s.account_id NOT IN (
+    SELECT ssa.account_id
+    FROM startup_share_account ssa
+  )
+ORDER BY s.date DESC
+LIMIT 1
+`
+
+// Returns the date of the latest snapshot of an account other than a Startup Share account, whose
+// snapshots are ignored: the day the Forecast Start is found from. No row without one.
+func (q *Queries) GetLatestSnapshotDate(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getLatestSnapshotDate)
+	var date int64
+	err := row.Scan(&date)
+	return date, err
+}
+
 const getShareChange = `-- name: GetShareChange :one
-SELECT id, account_id, date, delta_shares, total_price, created_at, updated_at, event_id
+SELECT id, account_id, date, delta_shares, total_price, created_at, updated_at, event_id, cash_account_id
 FROM share_change
 WHERE id = ?
 `
@@ -361,6 +381,7 @@ func (q *Queries) GetShareChange(ctx context.Context, id string) (ShareChange, e
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.EventID,
+		&i.CashAccountID,
 	)
 	return i, err
 }
@@ -756,7 +777,7 @@ func (q *Queries) ListAllInvestmentRounds(ctx context.Context) ([]InvestmentRoun
 }
 
 const listAllShareChanges = `-- name: ListAllShareChanges :many
-SELECT id, account_id, date, delta_shares, total_price, created_at, updated_at, event_id
+SELECT id, account_id, date, delta_shares, total_price, created_at, updated_at, event_id, cash_account_id
 FROM share_change
 ORDER BY account_id,
   id
@@ -780,6 +801,7 @@ func (q *Queries) ListAllShareChanges(ctx context.Context) ([]ShareChange, error
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.EventID,
+			&i.CashAccountID,
 		); err != nil {
 			return nil, err
 		}
@@ -1032,7 +1054,7 @@ func (q *Queries) ListProjectedAccountTypeIDs(ctx context.Context) ([]string, er
 }
 
 const listShareChanges = `-- name: ListShareChanges :many
-SELECT id, account_id, date, delta_shares, total_price, created_at, updated_at, event_id
+SELECT id, account_id, date, delta_shares, total_price, created_at, updated_at, event_id, cash_account_id
 FROM share_change
 WHERE account_id = ?
 ORDER BY id
@@ -1056,6 +1078,7 @@ func (q *Queries) ListShareChanges(ctx context.Context, accountID string) ([]Sha
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.EventID,
+			&i.CashAccountID,
 		); err != nil {
 			return nil, err
 		}
@@ -1544,30 +1567,33 @@ INSERT INTO share_change (
     date,
     delta_shares,
     total_price,
+    cash_account_id,
     event_id,
     created_at,
     updated_at
   )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO
 UPDATE
 SET account_id = EXCLUDED.account_id,
   date = EXCLUDED.date,
   delta_shares = EXCLUDED.delta_shares,
   total_price = EXCLUDED.total_price,
+  cash_account_id = EXCLUDED.cash_account_id,
   event_id = EXCLUDED.event_id,
   updated_at = EXCLUDED.updated_at
-RETURNING id, account_id, date, delta_shares, total_price, created_at, updated_at, event_id
+RETURNING id, account_id, date, delta_shares, total_price, created_at, updated_at, event_id, cash_account_id
 `
 
 type UpsertShareChangeParams struct {
-	ID          string
-	AccountID   string
-	Date        int64
-	DeltaShares float64
-	TotalPrice  float64
-	EventID     *string
-	CreatedAt   int64
-	UpdatedAt   int64
+	ID            string
+	AccountID     string
+	Date          int64
+	DeltaShares   float64
+	TotalPrice    float64
+	CashAccountID *string
+	EventID       *string
+	CreatedAt     int64
+	UpdatedAt     int64
 }
 
 func (q *Queries) UpsertShareChange(ctx context.Context, arg UpsertShareChangeParams) (ShareChange, error) {
@@ -1577,6 +1603,7 @@ func (q *Queries) UpsertShareChange(ctx context.Context, arg UpsertShareChangePa
 		arg.Date,
 		arg.DeltaShares,
 		arg.TotalPrice,
+		arg.CashAccountID,
 		arg.EventID,
 		arg.CreatedAt,
 		arg.UpdatedAt,
@@ -1591,6 +1618,7 @@ func (q *Queries) UpsertShareChange(ctx context.Context, arg UpsertShareChangePa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.EventID,
+		&i.CashAccountID,
 	)
 	return i, err
 }

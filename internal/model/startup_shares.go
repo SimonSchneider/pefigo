@@ -3,6 +3,7 @@ package model
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -70,12 +71,17 @@ func (ir InvestmentRound) GetInvestmentString() string {
 	return fmt.Sprintf("%.2f", ir.Investment)
 }
 
+// ShareChange buys shares, with positive DeltaShares, or sells them, with negative.
 type ShareChange struct {
 	ID          string
 	AccountID   string
 	Date        date.Date
 	DeltaShares float64
-	TotalPrice  float64
+	// TotalPrice is the real price paid for the shares bought, or received for the shares sold. A sale
+	// after the Forecast Start has none yet: a Forecast pays it at the valuation on its day instead.
+	TotalPrice float64
+	// CashAccountID is the share change's Cash Account, or "" without one.
+	CashAccountID string
 	// EventID is the Event the share change is in, or "" in the Baseline. In an Event its date is
 	// stored as days after the Event's date.
 	EventID   string
@@ -208,9 +214,22 @@ type ShareChangeInput struct {
 	Date          date.Date
 	DeltaShares   float64
 	TotalPrice    float64
+	CashAccountID string
 	EventID       string
 	DateOffset    *date.Duration
 	OffsetEventID string
+}
+
+// check rejects a negative total price: the price received for shares sold is given as a positive
+// amount, as the price paid for shares bought is. It rejects the account itself as its Cash Account.
+func (inp ShareChangeInput) check() error {
+	if inp.TotalPrice < 0 {
+		return fmt.Errorf("%w: total price %v is negative", ErrInvalidInput, inp.TotalPrice)
+	}
+	if inp.CashAccountID != "" && inp.CashAccountID == inp.AccountID {
+		return fmt.Errorf("%w: the cash account can't be the account that holds the shares", ErrInvalidInput)
+	}
+	return nil
 }
 
 type StartupShareOptionInput struct {
@@ -255,14 +274,15 @@ func investmentRoundFromDB(i pdb.InvestmentRound, at date.Date) InvestmentRound 
 // shareChangeFromDB is the stored share change s with its Event at at.
 func shareChangeFromDB(s pdb.ShareChange, at date.Date) ShareChange {
 	return ShareChange{
-		ID:          s.ID,
-		AccountID:   s.AccountID,
-		Date:        placeDate(s.Date, at),
-		DeltaShares: s.DeltaShares,
-		TotalPrice:  s.TotalPrice,
-		EventID:     ui.OrDefault(s.EventID),
-		CreatedAt:   time.UnixMilli(s.CreatedAt),
-		UpdatedAt:   time.UnixMilli(s.UpdatedAt),
+		ID:            s.ID,
+		AccountID:     s.AccountID,
+		Date:          placeDate(s.Date, at),
+		DeltaShares:   s.DeltaShares,
+		TotalPrice:    s.TotalPrice,
+		CashAccountID: ui.OrDefault(s.CashAccountID),
+		EventID:       ui.OrDefault(s.EventID),
+		CreatedAt:     time.UnixMilli(s.CreatedAt),
+		UpdatedAt:     time.UnixMilli(s.UpdatedAt),
 	}
 }
 
@@ -405,26 +425,44 @@ func (s *Service) UpsertShareChange(ctx context.Context, inp ShareChangeInput) (
 	if inp.Date, err = dating.firstDay("date", inp.Date, inp.DateOffset); err != nil {
 		return ShareChange{}, err
 	}
-	if err := errors.Join(checkRequired("account", inp.AccountID), checkRequired("date", inp.Date)); err != nil {
+	if err := errors.Join(checkRequired("account", inp.AccountID), checkRequired("date", inp.Date), inp.check()); err != nil {
+		return ShareChange{}, err
+	}
+	if err := s.checkCashAccount(ctx, inp.CashAccountID); err != nil {
 		return ShareChange{}, err
 	}
 	if inp.ID == "" {
 		inp.ID = sid.MustNewString(32)
 	}
 	sc, err := s.q.UpsertShareChange(ctx, pdb.UpsertShareChangeParams{
-		ID:          inp.ID,
-		AccountID:   inp.AccountID,
-		Date:        dating.store(inp.Date),
-		DeltaShares: inp.DeltaShares,
-		TotalPrice:  inp.TotalPrice,
-		EventID:     ui.WithDefaultNull(inp.EventID),
-		CreatedAt:   time.Now().UnixMilli(),
-		UpdatedAt:   time.Now().UnixMilli(),
+		ID:            inp.ID,
+		AccountID:     inp.AccountID,
+		Date:          dating.store(inp.Date),
+		DeltaShares:   inp.DeltaShares,
+		TotalPrice:    inp.TotalPrice,
+		CashAccountID: ui.WithDefaultNull(inp.CashAccountID),
+		EventID:       ui.WithDefaultNull(inp.EventID),
+		CreatedAt:     time.Now().UnixMilli(),
+		UpdatedAt:     time.Now().UnixMilli(),
 	})
 	if err != nil {
 		return ShareChange{}, fmt.Errorf("failed to upsert share change: %w", err)
 	}
 	return shareChangeFromDB(sc, dating.at), nil
+}
+
+// checkCashAccount rejects a Startup Share account as a Cash Account: its balance is derived from its
+// shares, so it holds no money to pay with, and money paid into it would be lost.
+func (s *Service) checkCashAccount(ctx context.Context, accountID string) error {
+	if accountID == "" {
+		return nil
+	}
+	if _, err := s.q.GetStartupShareAccount(ctx, accountID); err == nil {
+		return fmt.Errorf("%w: the cash account can't be a startup share account", ErrInvalidInput)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("getting the cash account's startup shares: %w", err)
+	}
+	return nil
 }
 
 // GetShareChange returns the share change id, in an Event at the Event's date.
@@ -442,7 +480,7 @@ func (s *Service) GetShareChange(ctx context.Context, id string) (ShareChange, e
 
 // input is the share change as an input that saves it unchanged.
 func (sc ShareChange) input() ShareChangeInput {
-	return ShareChangeInput{ID: sc.ID, AccountID: sc.AccountID, Date: sc.Date, DeltaShares: sc.DeltaShares, TotalPrice: sc.TotalPrice, EventID: sc.EventID}
+	return ShareChangeInput{ID: sc.ID, AccountID: sc.AccountID, Date: sc.Date, DeltaShares: sc.DeltaShares, TotalPrice: sc.TotalPrice, CashAccountID: sc.CashAccountID, EventID: sc.EventID}
 }
 
 // ListShareChanges returns the account's share changes by date and ID, each in an Event at the Event's
@@ -469,24 +507,20 @@ func (s *Service) DeleteShareChange(ctx context.Context, id string) error {
 	return nil
 }
 
+// DeriveShareState is how many shares the share changes dated on or before asOf leave owned, and what
+// those cost per share on average. They are applied in the order given, as a Forecast applies the ones
+// after its Forecast Start: a purchase averages the cost over the shares then owned, and a sale leaves
+// the average as it is.
 func DeriveShareState(changes []ShareChange, asOf date.Date) (sharesOwned float64, avgPurchasePricePerShare float64) {
-	var totalCostBasis float64
-	var costBasisShares float64
+	held := finance.StartupGrowth{OwnedShares: uncertain.NewFixed(0), PurchasePricePerShare: uncertain.NewFixed(0)}
 	for _, c := range changes {
 		if c.Date > asOf {
 			continue
 		}
-		sharesOwned += c.DeltaShares
-		if c.DeltaShares > 0 {
-			totalCostBasis += c.TotalPrice
-			costBasisShares += c.DeltaShares
-		}
+		// Fixed values need no Config to sample with.
+		held.ChangeShares(nil, uncertain.NewFixed(c.DeltaShares), uncertain.NewFixed(c.TotalPrice))
 	}
-	if costBasisShares <= 0 {
-		return sharesOwned, 0
-	}
-	avgPurchasePricePerShare = totalCostBasis / costBasisShares
-	return sharesOwned, avgPurchasePricePerShare
+	return held.OwnedShares.Mean(), held.PurchasePricePerShare.Mean()
 }
 
 func PostMoneyValuationAndShares(preMoneyValuation, preMoneyShares, investment float64) (postMoneyValuation, postMoneyShares float64) {
@@ -600,7 +634,8 @@ func (ss *startupShares) latestRoundOn(day date.Date) *InvestmentRound {
 // growthOn is the account's StartupGrowth in a Forecast that starts on day. It holds the shares on
 // day, valued by the latest investment round on or before day with shares and a price per share, so
 // its Balance is the account's derived balance on day: 0 without such a round. It changes with the
-// later investment rounds and share changes, and with the options on their End Dates.
+// later investment rounds and share changes, and with the options on their End Dates. A later share
+// change with a Cash Account pays for its shares from it, or is paid for them into it.
 func (ss *startupShares) growthOn(day date.Date) *finance.StartupGrowth {
 	sharesOwned, avgPurchasePrice := DeriveShareState(ss.shareChanges, day)
 	growth := &finance.StartupGrowth{
@@ -631,11 +666,13 @@ func (ss *startupShares) growthOn(day date.Date) *finance.StartupGrowth {
 			}
 		}
 	}
+	// A share change on or before day is taken to be in the Snapshots, so its Cash Account plays no part.
 	for _, c := range ss.shareChanges {
 		if c.Date.After(day) {
 			growth.ShareChanges[c.Date] = append(growth.ShareChanges[c.Date], finance.StartupGrowthShareChange{
-				DeltaShares: uncertain.NewFixed(c.DeltaShares),
-				TotalPrice:  uncertain.NewFixed(c.TotalPrice),
+				DeltaShares:   uncertain.NewFixed(c.DeltaShares),
+				TotalPrice:    uncertain.NewFixed(c.TotalPrice),
+				CashAccountID: c.CashAccountID,
 			})
 		}
 	}

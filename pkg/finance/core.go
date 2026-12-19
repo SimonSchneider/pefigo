@@ -61,6 +61,49 @@ type ModeledEntity struct {
 	balance             uncertain.Value
 	accruedAppreciation uncertain.Value
 	dayDeposits         uncertain.Value // deposits received today, reset each day
+
+	// moved is the money the growth models of the Forecast move today. See moveAfterGrowth.
+	moved *[]moneyMove
+}
+
+// moneyMove is money a growth model moves into an entity on a day, or out of it.
+type moneyMove struct {
+	entity *ModeledEntity
+	amount uncertain.Value
+	out    bool
+}
+
+// signedMean is the mean of what the move adds to its entity's balance.
+func (m moneyMove) signedMean() float64 {
+	if m.out {
+		return -m.amount.Mean()
+	}
+	return m.amount.Mean()
+}
+
+// moveAfterGrowth pays amount into the entity, or out of it, once the day's growth is worked out on
+// every entity. A growth model moves money this way, never by changing a balance while the entities
+// grow: they grow in no particular order, so what the entity earns that day would depend on it. The
+// entity earns nothing that day on what it is paid, and a full day on what it pays.
+func (fe *ModeledEntity) moveAfterGrowth(amount uncertain.Value, out bool) {
+	*fe.moved = append(*fe.moved, moneyMove{entity: fe, amount: amount, out: out})
+}
+
+// settleMoves moves the day's money. Several moves are made in one order whatever order the growth
+// models made them in: by entity, then by amount.
+func settleMoves(ucfg *uncertain.Config, moves []moneyMove) {
+	if len(moves) > 1 {
+		slices.SortStableFunc(moves, func(a, b moneyMove) int {
+			return cmp.Or(cmp.Compare(a.entity.ID, b.entity.ID), cmp.Compare(a.signedMean(), b.signedMean()))
+		})
+	}
+	for _, m := range moves {
+		if m.out {
+			m.entity.balance = m.entity.balance.Sub(ucfg, m.amount)
+		} else {
+			m.entity.balance = m.entity.balance.Add(ucfg, m.amount)
+		}
+	}
 }
 
 func (fe *ModeledEntity) ApplyGrowth(ucfg *uncertain.Config, entities map[string]*ModeledEntity, date date.Date) {
@@ -94,18 +137,21 @@ func (fe *ModeledEntity) ApplyAppreciation(ucfg *uncertain.Config, entities map[
 }
 
 // RunForecast runs a Forecast from start, the Forecast Start, up to but not on end. Every entity starts
-// on start at its Starting Balance. Each day charges its Transfers, then applies growth, interest and
-// tax, and on every Forecast Interval day the recorder receives every entity's balance.
+// on start at its Starting Balance. Each day charges its Transfers, then applies growth, moves the
+// money the growth models move, and applies interest and tax. On every Forecast Interval day the
+// recorder receives every entity's balance.
 func RunForecast(ctx context.Context, ucfg *uncertain.Config, start, end date.Date, interval date.Cron, entities []Entity, transfers []TransferTemplate, recorder Recorder) error {
 	// A day's transfers run in priority order, and those of one priority together.
 	transfers = slices.Clone(transfers)
 	slices.SortStableFunc(transfers, func(a, b TransferTemplate) int { return cmp.Compare(a.Priority, b.Priority) })
 	dailyTransfers := make([]TransferTemplate, 0)
 	fes := make(map[string]*ModeledEntity, len(entities))
+	var moved []moneyMove
 	for _, fe := range entities {
 		fes[fe.ID] = &ModeledEntity{
 			Entity:  fe,
 			balance: fe.GetLatestSnapshot(start).Balance,
+			moved:   &moved,
 		}
 	}
 	for day := range date.Iter(start, end, date.Day) {
@@ -124,6 +170,10 @@ func RunForecast(ctx context.Context, ucfg *uncertain.Config, start, end date.Da
 		}
 		for _, fe := range fes {
 			fe.ApplyGrowth(ucfg, fes, day)
+		}
+		if len(moved) > 0 {
+			settleMoves(ucfg, moved)
+			moved = moved[:0]
 		}
 		for _, fe := range fes {
 			fe.ApplyAppreciation(ucfg, fes, day)

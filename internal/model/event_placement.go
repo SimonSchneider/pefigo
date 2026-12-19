@@ -73,7 +73,8 @@ type plans struct {
 	// startupShareAccounts are every Startup Share account, placed or not, by account ID.
 	startupShareAccounts map[string]StartupShareAccount
 	// startupShares are the placed Startup Share accounts, by account ID, with their placed investment
-	// rounds and share changes, and their Options but those funded by a left-out Account.
+	// rounds and share changes, and their Options but those funded by a left-out Account. A share change
+	// after the Forecast Start whose Cash Account is left out is left out too.
 	startupShares map[string]*startupShares
 }
 
@@ -395,7 +396,10 @@ func placeSalaries(p *plans, stored storedEntries, placed func(eventID *string) 
 
 // placeStartupShares places the Startup Share accounts of stored that p keeps, with the investment
 // rounds and share changes whose Events placed places. An Option funded by a left-out Account is left
-// out with it, as a Transfer Template from it is.
+// out with it, as a Transfer Template from it is. So is a share change after the Forecast Start whose
+// Cash Account is left out: its shares are neither bought nor sold, in a Forecast and wherever else the
+// plans say what the account holds. One on or before the Forecast Start is taken to be in the Snapshots,
+// so its Cash Account plays no part and it stays.
 func placeStartupShares(p *plans, stored storedEntries, placed func(eventID *string) (date.Date, bool)) {
 	p.startupShareAccounts = make(map[string]StartupShareAccount, len(stored.startupShareAccounts))
 	p.startupShares = make(map[string]*startupShares, len(stored.startupShareAccounts))
@@ -415,7 +419,11 @@ func placeStartupShares(p *plans, stored storedEntries, placed func(eventID *str
 	for _, row := range stored.shareChanges {
 		day, ok := placed(row.EventID)
 		if ss := p.startupShares[row.AccountID]; ok && ss != nil {
-			ss.shareChanges = append(ss.shareChanges, shareChangeFromDB(row, day))
+			c := shareChangeFromDB(row, day)
+			if p.leftOutAccounts[c.CashAccountID] && stored.hasForecastStart && c.Date.After(stored.forecastStart) {
+				continue
+			}
+			ss.shareChanges = append(ss.shareChanges, c)
 		}
 	}
 	for _, row := range stored.startupShareOptions {

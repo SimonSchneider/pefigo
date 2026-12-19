@@ -297,3 +297,196 @@ func TestForecastExercisesEveryOptionEndingOnADay(t *testing.T) {
 	}
 	expectPoints(t, rec.pointsOf(checking.ID), point(checking.ID, "2021-02-10", 100_000), point(checking.ID, "2021-03-10", 99_700))
 }
+
+// mustTaxedStartup is a Startup Share account of 1 000 shares at 1 000 each from 2021-01-01, with the
+// tax rate on gains and no valuation discount unless one is given, and the share changes.
+func mustTaxedStartup(t *testing.T, svc *model.Service, taxRate, discountFactor float64, changes ...model.ShareChangeInput) model.Account {
+	t.Helper()
+	startup := mustAccount(t, svc, "Startup")
+	mustStartupShareAccount(t, svc, startup.ID, []model.InvestmentRoundInput{{Date: mustParseDate("2021-01-01"), Valuation: 1e6, PreMoneyShares: 1000}}, changes)
+	if _, err := svc.UpsertStartupShareAccount(t.Context(), model.StartupShareAccountInput{AccountID: startup.ID, TaxRate: &taxRate, ValuationDiscountFactor: &discountFactor}); err != nil {
+		t.Fatalf("set tax rate and valuation discount: %v", err)
+	}
+	return startup
+}
+
+func TestForecastMovesWhatSharesCostAndBringInThroughTheirCashAccount(t *testing.T) {
+	svc := newTestService(t)
+	checking := mustAccount(t, svc, "Checking")
+	startup := mustTaxedStartup(t, svc, 0.3, 0.5,
+		model.ShareChangeInput{Date: mustParseDate("2021-01-01"), DeltaShares: 100, TotalPrice: 1000},
+		model.ShareChangeInput{Date: mustParseDate("2021-03-01"), DeltaShares: -40, TotalPrice: 20000, CashAccountID: checking.ID},
+		model.ShareChangeInput{Date: mustParseDate("2021-04-01"), DeltaShares: 20, TotalPrice: 400, CashAccountID: checking.ID},
+	)
+	mustSnapshot(t, svc, checking.ID, mustParseDate("2021-02-10"), 1000)
+
+	rec := forecastWith(t, svc, model.PredictionParams{Duration: ptr(60 * date.Day), Samples: ptr[int64](1), Quantile: ptr(0.0), SnapshotInterval: "*-*-10", GroupBy: model.GroupByNone})
+
+	// The 40 shares are sold at the round's 1 000 each, whatever total price was entered: 40 000. They
+	// cost 10 each, so of the gain of 39 600, 30% is tax, and 28 120 is paid in. The 20 bought cost the
+	// 400 entered.
+	expectPoints(t, rec.pointsOf(checking.ID),
+		point(checking.ID, "2021-02-10", 1000),
+		point(checking.ID, "2021-03-10", 29120),
+		point(checking.ID, "2021-04-10", 28720),
+	)
+	// 100 shares that cost 1 000, then 60 that cost 600, then 80 that cost 1 000, each worth 500 after
+	// the discount and less 30% of the gain.
+	for day, want := range map[string]float64{"2021-02-10": 35300, "2021-03-10": 21180, "2021-04-10": 28300} {
+		if got := balanceOn(t, rec, startup.ID, day); !approxEqual(got, want, 1e-6) {
+			t.Errorf("on %s: expected Startup worth %v, got %v", day, want, got)
+		}
+	}
+}
+
+func TestForecastMovesNoMoneyForAShareChangeOnOrBeforeTheForecastStart(t *testing.T) {
+	svc := newTestService(t)
+	checking := mustAccount(t, svc, "Checking")
+	startup := mustTaxedStartup(t, svc, 0.3, 0.5,
+		model.ShareChangeInput{Date: mustParseDate("2021-01-01"), DeltaShares: 100, TotalPrice: 1000, CashAccountID: checking.ID},
+		model.ShareChangeInput{Date: mustParseDate("2021-02-10"), DeltaShares: -40, TotalPrice: 20000, CashAccountID: checking.ID},
+	)
+	mustSnapshot(t, svc, checking.ID, mustParseDate("2021-02-10"), 1000)
+
+	rec := forecastWith(t, svc, model.PredictionParams{Duration: ptr(30 * date.Day), Samples: ptr[int64](1), Quantile: ptr(0.0), SnapshotInterval: "*-*-10", GroupBy: model.GroupByNone})
+
+	// The purchase and the sale are taken to be in Checking's Snapshot of 1 000: the 60 shares left are
+	// held from the Forecast Start.
+	expectPoints(t, rec.pointsOf(checking.ID), point(checking.ID, "2021-02-10", 1000), point(checking.ID, "2021-03-10", 1000))
+	for _, day := range []string{"2021-02-10", "2021-03-10"} {
+		if got := balanceOn(t, rec, startup.ID, day); !approxEqual(got, 21180, 1e-6) {
+			t.Errorf("on %s: expected Startup's 60 shares worth 21 180, got %v", day, got)
+		}
+	}
+}
+
+func TestSharesCostTheSameOnAverageWhicheverSideOfTheForecastStartTheyChangeOn(t *testing.T) {
+	// 100 shares bought for 100 cost 1 each, and so do the 50 left after a sale. With 50 more bought for
+	// 500, the 100 shares cost 550: 5.50 each.
+	for name, forecastStart := range map[string]string{
+		"before the sale":          "2021-01-15",
+		"before the second buy":    "2021-02-15",
+		"after every share change": "2021-03-15",
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := newTestService(t)
+			startup := mustTaxedStartup(t, svc, 0.5, 1,
+				model.ShareChangeInput{Date: mustParseDate("2021-01-10"), DeltaShares: 100, TotalPrice: 100},
+				model.ShareChangeInput{Date: mustParseDate("2021-02-10"), DeltaShares: -50},
+				model.ShareChangeInput{Date: mustParseDate("2021-03-10"), DeltaShares: 50, TotalPrice: 500},
+			)
+			mustSnapshot(t, svc, mustAccount(t, svc, "Checking").ID, mustParseDate(forecastStart), 1000)
+
+			rec := forecastThrough(t, svc, "2021-03-31", nil)
+
+			// 100 of 1 000 shares at 1M are worth 100 000, and half the gain over the 550 they cost is tax.
+			if got := balanceOn(t, rec, startup.ID, "2021-03-28"); !approxEqual(got, 50275, 1e-6) {
+				t.Errorf("expected Startup worth 50 275 on 2021-03-28, got %v", got)
+			}
+			page, err := svc.GetAccountEditPageData(t.Context(), startup.ID, nil)
+			if err != nil {
+				t.Fatalf("account edit page: %v", err)
+			}
+			if got := page.DerivedStartupShareSummary; got.SharesOwned != 100 || got.AvgPurchasePricePerShare != 5.5 {
+				t.Errorf("expected the page to show 100 shares that cost 5.50 each, got %+v", got)
+			}
+		})
+	}
+}
+
+func TestForecastPaysASharesSaleAtThePricePerShareOfAnEventsRoundBeforeIt(t *testing.T) {
+	// 40 of the 100 shares that cost 10 each are sold on 2021-03-01, and 30% of the gain is tax.
+	for name, tc := range map[string]struct {
+		planned  bool
+		checking float64
+	}{
+		// The Series B on 2021-02-20 values the 1 000 shares at 3M, 3 000 each: the sale brings in 120 000,
+		// and 84 120 is left after 30% of the gain of 119 600.
+		"planned, the Series B's round is in force on the day": {planned: true, checking: 85_120},
+		// Without it the round of 2021-01-01 is in force, at 1 000 each: 40 000, and 28 120 after tax.
+		"unplanned, the round before it is": {planned: false, checking: 29_120},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := newTestService(t)
+			checking := mustAccount(t, svc, "Checking")
+			startup := mustTaxedStartup(t, svc, 0.3, 0.5,
+				model.ShareChangeInput{Date: mustParseDate("2021-01-01"), DeltaShares: 100, TotalPrice: 1000},
+				model.ShareChangeInput{Date: mustParseDate("2021-03-01"), DeltaShares: -40, TotalPrice: 20000, CashAccountID: checking.ID},
+			)
+			seriesB := mustEvent(t, svc, model.EventInput{Name: "Series B", Date: mustParseDate("2021-02-20"), Planned: ptr(tc.planned)})
+			if _, err := svc.UpsertInvestmentRound(t.Context(), model.InvestmentRoundInput{AccountID: startup.ID, EventID: seriesB.ID, DateOffset: days(0), Valuation: 3e6, PreMoneyShares: 1000}); err != nil {
+				t.Fatalf("save the Series B's round: %v", err)
+			}
+			mustSnapshot(t, svc, checking.ID, mustParseDate("2021-02-10"), 1000)
+
+			rec := forecastWith(t, svc, model.PredictionParams{Duration: ptr(30 * date.Day), Samples: ptr[int64](1), Quantile: ptr(0.0), SnapshotInterval: "*-*-10", GroupBy: model.GroupByNone})
+
+			expectPoints(t, rec.pointsOf(checking.ID), point(checking.ID, "2021-02-10", 1000), point(checking.ID, "2021-03-10", tc.checking))
+		})
+	}
+}
+
+func TestForecastCountsAnExercisedOptionsStrikePriceAsWhatItsSharesCostWhenTaxingTheGain(t *testing.T) {
+	svc := newTestService(t)
+	checking := mustAccount(t, svc, "Checking")
+	startup := mustTaxedStartup(t, svc, 0.3, 1, model.ShareChangeInput{Date: mustParseDate("2021-01-01"), DeltaShares: 10, TotalPrice: 100})
+	if _, err := svc.UpsertStartupShareOption(t.Context(), model.StartupShareOptionInput{
+		AccountID: startup.ID, SourceAccountID: checking.ID, Shares: 30, StrikePricePerShare: 10,
+		GrantDate: mustParseDate("2020-01-01"), EndDate: mustParseDate("2021-03-01"),
+	}); err != nil {
+		t.Fatalf("create startup share option: %v", err)
+	}
+	mustSnapshot(t, svc, checking.ID, mustParseDate("2021-02-10"), 100_000)
+
+	rec := forecastWith(t, svc, model.PredictionParams{Duration: ptr(30 * date.Day), Samples: ptr[int64](1), Quantile: ptr(0.0), SnapshotInterval: "*-*-10", GroupBy: model.GroupByNone})
+
+	// The option's 30 shares are bought for 300: with the 10 that cost 100, the 40 owned cost 400. They are
+	// worth 40 of the 1 030 shares of a company valued at 1 000 300, and 30% of the gain over 400 is tax.
+	// Were the 300 not counted, the 40 would cost 100, and the tax would be 90 more.
+	value := 1_000_300 * (40.0 / 1_030)
+	if got, want := balanceOn(t, rec, startup.ID, "2021-03-10"), value-0.3*(value-400); !approxEqual(got, want, 1e-6) {
+		t.Errorf("expected Startup worth %f on 2021-03-10, got %f", want, got)
+	}
+	expectPoints(t, rec.pointsOf(checking.ID), point(checking.ID, "2021-02-10", 100_000), point(checking.ID, "2021-03-10", 99_700))
+}
+
+func TestBalanceHistoryTaxesSharesBoughtSoldAndBoughtAgainOnWhatThePageAndTheForecastSayTheyCost(t *testing.T) {
+	svc := newTestService(t)
+	equity := mustAccountType(t, svc, "Equity", "#ff00ff")
+	startup := mustTypedAccount(t, svc, "Startup", equity.ID)
+	mustStartupShareAccount(t, svc, startup.ID,
+		[]model.InvestmentRoundInput{{Date: mustParseDate("2021-01-01"), Valuation: 1e6, PreMoneyShares: 1000}},
+		[]model.ShareChangeInput{
+			{Date: mustParseDate("2021-01-10"), DeltaShares: 100, TotalPrice: 100},
+			{Date: mustParseDate("2021-02-10"), DeltaShares: -50},
+			{Date: mustParseDate("2021-03-10"), DeltaShares: 50, TotalPrice: 500},
+		},
+	)
+	if _, err := svc.UpsertStartupShareAccount(t.Context(), model.StartupShareAccountInput{AccountID: startup.ID, TaxRate: ptr(0.5), ValuationDiscountFactor: ptr(1.0)}); err != nil {
+		t.Fatalf("set tax rate and valuation discount: %v", err)
+	}
+	savings := mustTypedAccount(t, svc, "Savings", mustAccountType(t, svc, "Savings", "#00ff00").ID)
+	for _, day := range []string{"2021-01-15", "2021-02-15", "2021-03-15"} {
+		mustSnapshot(t, svc, savings.ID, mustParseDate(day), 1000)
+	}
+
+	rec := forecastWith(t, svc, model.PredictionParams{Duration: ptr(10 * date.Day), Samples: ptr[int64](1), Quantile: ptr(0.0), SnapshotInterval: "*-*-20", GroupBy: model.GroupByType})
+
+	// Each share is worth 1 000, and half the gain over what the shares owned cost is tax:
+	// 100 that cost 1 each, 100: 100 000 less half of 99 900.
+	// 50 left after the sale, still 1 each, 50: 50 000 less half of 49 950.
+	// 100 after 50 more bought for 500, 550 or 5.50 each: 100 000 less half of 99 450.
+	expectPoints(t, entityByID(t, rec, equity.ID).Snapshots,
+		point(equity.ID, "2021-01-15", 50_050), point(equity.ID, "2021-02-15", 25_025), point(equity.ID, "2021-03-15", 50_275))
+	// The Forecast carries on from what the Balance History ends on, and the page shows the same cost.
+	if got := balanceOn(t, rec, equity.ID, "2021-03-20"); !approxEqual(got, 50_275, 1e-6) {
+		t.Errorf("expected the Forecast to value the shares at 50 275 on 2021-03-20, got %v", got)
+	}
+	page, err := svc.GetAccountEditPageData(t.Context(), startup.ID, nil)
+	if err != nil {
+		t.Fatalf("account edit page: %v", err)
+	}
+	if got := page.DerivedStartupShareSummary; got.SharesOwned != 100 || got.AvgPurchasePricePerShare != 5.5 {
+		t.Errorf("expected the page to show 100 shares that cost 5.50 each, got %+v", got)
+	}
+}

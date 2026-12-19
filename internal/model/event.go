@@ -484,6 +484,11 @@ type storedEntries struct {
 	investmentRounds      []pdb.InvestmentRound
 	shareChanges          []pdb.ShareChange
 	startupShareOptions   []pdb.StartupShareOption
+	// forecastStart is the Forecast Start, and hasForecastStart is false without a Snapshot, when there
+	// is no Forecast. No Event changes it: what is on or before it is taken to be in the Snapshots. It is
+	// loaded only when a share change names a Cash Account, the one thing placing asks it for.
+	forecastStart    date.Date
+	hasForecastStart bool
 }
 
 func (s *Service) loadStoredEntries(ctx context.Context) (storedEntries, error) {
@@ -544,6 +549,12 @@ func (s *Service) loadStoredEntries(ctx context.Context) (storedEntries, error) 
 		func() (err error) {
 			st.startupShareOptions, err = s.q.ListAllStartupShareOptions(ctx)
 			return wrap(err, "listing startup share options")
+		},
+		func() (err error) {
+			if slices.ContainsFunc(st.shareChanges, func(c pdb.ShareChange) bool { return c.CashAccountID != nil }) {
+				st.forecastStart, st.hasForecastStart, err = s.loadForecastStart(ctx)
+			}
+			return err
 		},
 	} {
 		if err := load(); err != nil {
