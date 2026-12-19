@@ -369,15 +369,13 @@ templ ShareChangeRow(view *model.AccountEditView, sc model.ShareChange) {
 		<div>
 			<select class="select select-xs w-full" name="cash_account_id">
 				<option value="">None</option>
-				for _, acc := range view.Accounts {
-					if acc.ID != view.Account.ID {
-						<option
-							value={ acc.ID }
-							if acc.ID == sc.CashAccountID {
-								selected
-							}
-						>{ acc.Name }</option>
-					}
+				for _, acc := range view.CashAccounts {
+					<option
+						value={ acc.ID }
+						if acc.ID == sc.CashAccountID {
+							selected
+						}
+					>{ acc.Name }</option>
 				}
 			</select>
 		</div>

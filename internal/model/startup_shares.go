@@ -3,6 +3,7 @@ package model
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -428,6 +429,9 @@ func (s *Service) UpsertShareChange(ctx context.Context, inp ShareChangeInput) (
 	if err := errors.Join(checkRequired("account", inp.AccountID), checkRequired("date", inp.Date), inp.check()); err != nil {
 		return ShareChange{}, err
 	}
+	if err := s.checkCashAccount(ctx, inp.CashAccountID); err != nil {
+		return ShareChange{}, err
+	}
 	if inp.ID == "" {
 		inp.ID = sid.MustNewString(32)
 	}
@@ -446,6 +450,20 @@ func (s *Service) UpsertShareChange(ctx context.Context, inp ShareChangeInput) (
 		return ShareChange{}, fmt.Errorf("failed to upsert share change: %w", err)
 	}
 	return shareChangeFromDB(sc, dating.at), nil
+}
+
+// checkCashAccount rejects a Startup Share account as a Cash Account: its balance is derived from its
+// shares, so it holds no money to pay with, and money paid into it would be lost.
+func (s *Service) checkCashAccount(ctx context.Context, accountID string) error {
+	if accountID == "" {
+		return nil
+	}
+	if _, err := s.q.GetStartupShareAccount(ctx, accountID); err == nil {
+		return fmt.Errorf("%w: the cash account can't be a startup share account", ErrInvalidInput)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("getting the cash account's startup shares: %w", err)
+	}
+	return nil
 }
 
 // GetShareChange returns the share change id, in an Event at the Event's date.

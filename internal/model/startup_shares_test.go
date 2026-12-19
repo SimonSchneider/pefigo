@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/SimonSchneider/goslu/date"
@@ -186,14 +187,18 @@ func TestAShareChangeLeavingItsEventKeepsItsCashAccount(t *testing.T) {
 	}
 }
 
-func TestAShareChangeWithANegativeTotalPriceOrItsOwnAccountAsCashAccountIsInvalid(t *testing.T) {
+func TestAShareChangeWithANegativeTotalPriceOrAStartupShareAccountAsCashAccountIsInvalid(t *testing.T) {
 	svc := newTestService(t)
 	ctx := t.Context()
 	startup, checking := mustStartupWithChecking(t, svc)
+	// A Startup Share account's balance is derived from its shares, so money paid into one would be lost.
+	otherStartup := mustAccount(t, svc, "Other startup")
+	mustStartupShareAccount(t, svc, otherStartup.ID, nil, nil)
 	valid := model.ShareChangeInput{AccountID: startup.ID, Date: mustParseDate("2027-02-01"), DeltaShares: -40, TotalPrice: 20000, CashAccountID: checking.ID}
 	invalid := map[string]func(*model.ShareChangeInput){
-		"a negative total price":              func(sc *model.ShareChangeInput) { sc.TotalPrice = -20000 },
-		"its own account as its Cash Account": func(sc *model.ShareChangeInput) { sc.CashAccountID = startup.ID },
+		"a negative total price":                        func(sc *model.ShareChangeInput) { sc.TotalPrice = -20000 },
+		"its own account as its Cash Account":           func(sc *model.ShareChangeInput) { sc.CashAccountID = startup.ID },
+		"another Startup Share account as Cash Account": func(sc *model.ShareChangeInput) { sc.CashAccountID = otherStartup.ID },
 	}
 	for name, change := range invalid {
 		t.Run(name, func(t *testing.T) {
@@ -251,5 +256,25 @@ func TestSharesBoughtOnceNoneAreOwnedCostWhatThatPurchasePaidPerShare(t *testing
 				t.Errorf("expected %v shares owned that cost %v each, got %+v", tc.owned, tc.costPerShare, got)
 			}
 		})
+	}
+}
+
+func TestAStartupShareAccountsPageOffersEveryAccountButStartupShareAccountsAsCashAccount(t *testing.T) {
+	svc := newTestService(t)
+	startup, checking := mustStartupWithChecking(t, svc)
+	otherStartup := mustAccount(t, svc, "Other startup")
+	mustStartupShareAccount(t, svc, otherStartup.ID, nil, nil)
+	savings := mustAccount(t, svc, "Savings")
+
+	page, err := svc.GetAccountEditPageData(t.Context(), startup.ID, nil)
+	if err != nil {
+		t.Fatalf("account edit page: %v", err)
+	}
+	var offered []string
+	for _, acc := range page.CashAccounts {
+		offered = append(offered, acc.Name)
+	}
+	if want := []string{checking.Name, savings.Name}; !slices.Equal(offered, want) {
+		t.Errorf("expected %v offered as Cash Account, got %v", want, offered)
 	}
 }
