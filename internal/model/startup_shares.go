@@ -227,7 +227,7 @@ func (inp ShareChangeInput) check() error {
 		return fmt.Errorf("%w: total price %v is negative", ErrInvalidInput, inp.TotalPrice)
 	}
 	if inp.CashAccountID != "" && inp.CashAccountID == inp.AccountID {
-		return fmt.Errorf("%w: a share change's cash account is another account than the one holding the shares", ErrInvalidInput)
+		return fmt.Errorf("%w: the cash account can't be the account that holds the shares", ErrInvalidInput)
 	}
 	return nil
 }
