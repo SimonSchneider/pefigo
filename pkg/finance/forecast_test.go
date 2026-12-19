@@ -281,3 +281,122 @@ func TestRunForecastExercisesEveryOptionEndingOnADay(t *testing.T) {
 		t.Errorf("expected the strike price 300 to be paid from checking, got a balance of %f", got)
 	}
 }
+
+// startupHolding is a startup of 1,000 shares at 1,000 each, of which 100 are owned, bought at 10 each,
+// with a 30% tax on gains and a 50% valuation discount. Its share changes are on 2027-02-01.
+func startupHolding(changes ...finance2.StartupGrowthShareChange) *finance2.Entity {
+	return newAccount("Startup", func(e *finance2.Entity) {
+		e.GrowthModel = &finance2.StartupGrowth{
+			TotalShares:           uncertain.NewFixed(1_000),
+			OwnedShares:           uncertain.NewFixed(100),
+			Valuation:             uncertain.NewFixed(1_000_000),
+			TaxRate:               uncertain.NewFixed(0.3),
+			DiscountFactor:        uncertain.NewFixed(0.5),
+			PurchasePricePerShare: uncertain.NewFixed(10),
+			ShareChanges:          map[date.Date][]finance2.StartupGrowthShareChange{parseDay("2027-02-01"): changes},
+		}
+	})
+}
+
+func TestRunForecastPaysForASharePurchaseFromItsCashAccount(t *testing.T) {
+	checking := newAccount("Checking", withBalance(parseDay("2027-01-01"), uncertain.NewFixed(1_000)))
+	startup := startupHolding(finance2.StartupGrowthShareChange{
+		DeltaShares: uncertain.NewFixed(20), TotalPrice: uncertain.NewFixed(400), CashAccountID: checking.ID,
+	})
+
+	reports := runForecast(t, "2027-01-01", "2027-02-02", "*-02-01", mks(*checking, *startup))
+
+	if len(reports) != 1 {
+		t.Fatalf("expected one report, got %v", reportDays(reports))
+	}
+	if got := reports[0].balances[checking.ID].Mean(); got != 600 {
+		t.Errorf("expected the 400 paid from checking's 1,000, got a balance of %f", got)
+	}
+	// 120 shares are worth 60,000 after the discount, and cost 1,000 + 400: 30% of the gain is tax.
+	if want := 60_000 - (60_000-1_400)*0.3; !near(reports[0].balances[startup.ID].Mean(), want) {
+		t.Errorf("expected the startup to be worth %f, got %f", want, reports[0].balances[startup.ID].Mean())
+	}
+}
+
+func TestRunForecastPaysASharesSaleIntoItsCashAccountLessTheTaxOnTheGain(t *testing.T) {
+	checking := newAccount("Checking", withBalance(parseDay("2027-01-01"), uncertain.NewFixed(1_000)))
+	startup := startupHolding(finance2.StartupGrowthShareChange{
+		DeltaShares: uncertain.NewFixed(-40), TotalPrice: uncertain.NewFixed(20_000), CashAccountID: checking.ID,
+	})
+
+	reports := runForecast(t, "2027-01-01", "2027-02-02", "*-02-01", mks(*checking, *startup))
+
+	if len(reports) != 1 {
+		t.Fatalf("expected one report, got %v", reportDays(reports))
+	}
+	// The 40 shares cost 400, so the gain is 19,600 and its tax 5,880: 14,120 of the 20,000 is paid in.
+	// The discount values the shares still held, and plays no part in what a sale brought in.
+	if got := reports[0].balances[checking.ID].Mean(); !near(got, 15_120) {
+		t.Errorf("expected checking's 1,000 and the 14,120 left after tax, got a balance of %f", got)
+	}
+	// The 60 shares left are worth 30,000 after the discount, and still cost 10 each.
+	if want := 30_000 - (30_000-600)*0.3; !near(reports[0].balances[startup.ID].Mean(), want) {
+		t.Errorf("expected the startup to be worth %f, got %f", want, reports[0].balances[startup.ID].Mean())
+	}
+}
+
+func TestRunForecastPaysASharesSaleAtALossIntoItsCashAccountInFull(t *testing.T) {
+	checking := newAccount("Checking", withBalance(parseDay("2027-01-01"), uncertain.NewFixed(1_000)))
+	startup := startupHolding(finance2.StartupGrowthShareChange{
+		DeltaShares: uncertain.NewFixed(-40), TotalPrice: uncertain.NewFixed(300), CashAccountID: checking.ID,
+	})
+
+	reports := runForecast(t, "2027-01-01", "2027-02-02", "*-02-01", mks(*checking, *startup))
+
+	// The 40 shares cost 400: the loss of 100 is neither taxed nor deducted.
+	if len(reports) != 1 || reports[0].balances[checking.ID].Mean() != 1_300 {
+		t.Fatalf("expected checking's 1,000 and the whole 300, got %v", reports)
+	}
+}
+
+func TestRunForecastMovesNoMoneyForAShareChangeWithoutACashAccount(t *testing.T) {
+	checking := newAccount("Checking", withBalance(parseDay("2027-01-01"), uncertain.NewFixed(1_000)))
+	startup := startupHolding(
+		finance2.StartupGrowthShareChange{DeltaShares: uncertain.NewFixed(20), TotalPrice: uncertain.NewFixed(400)},
+		finance2.StartupGrowthShareChange{DeltaShares: uncertain.NewFixed(-60), TotalPrice: uncertain.NewFixed(30_000)},
+	)
+
+	reports := runForecast(t, "2027-01-01", "2027-02-02", "*-02-01", mks(*checking, *startup))
+
+	if len(reports) != 1 || reports[0].balances[checking.ID].Mean() != 1_000 {
+		t.Fatalf("expected checking to keep its 1,000, got %v", reports)
+	}
+	// 120 shares cost 1,400, and the 60 left after the sale half of it: they are worth 30,000 after the
+	// discount.
+	if want := 30_000 - (30_000-700)*0.3; !near(reports[0].balances[startup.ID].Mean(), want) {
+		t.Errorf("expected the startup to be worth %f, got %f", want, reports[0].balances[startup.ID].Mean())
+	}
+}
+
+func TestRunForecastCountsAnExercisedOptionsStrikePriceAsWhatItsSharesCost(t *testing.T) {
+	checking := newAccount("Checking", withBalance(parseDay("2027-01-01"), uncertain.NewFixed(100_000)))
+	startup := newAccount("Startup", func(e *finance2.Entity) {
+		e.GrowthModel = &finance2.StartupGrowth{
+			TotalShares:           uncertain.NewFixed(1_000),
+			OwnedShares:           uncertain.NewFixed(0),
+			Valuation:             uncertain.NewFixed(1_000_000),
+			TaxRate:               uncertain.NewFixed(0.5),
+			DiscountFactor:        uncertain.NewFixed(1),
+			PurchasePricePerShare: uncertain.NewFixed(0),
+			Options: map[date.Date][]finance2.StartupGrowthOption{
+				parseDay("2027-02-01"): {{StrikePricePerShare: uncertain.NewFixed(100), NumShares: uncertain.NewFixed(10), SourceAccountID: checking.ID}},
+			},
+		}
+	})
+
+	reports := runForecast(t, "2027-01-01", "2027-02-02", "*-02-01", mks(*checking, *startup))
+
+	if len(reports) != 1 {
+		t.Fatalf("expected one report, got %v", reportDays(reports))
+	}
+	// 10 of 1,010 shares of 1,001,000, bought for the strike price of 1,000: half the gain over it is tax.
+	gross := 10.0 / 1_010 * 1_001_000
+	if want := gross - (gross-1_000)*0.5; !near(reports[0].balances[startup.ID].Mean(), want) {
+		t.Errorf("expected the startup to be worth %f, got %f", want, reports[0].balances[startup.ID].Mean())
+	}
+}
