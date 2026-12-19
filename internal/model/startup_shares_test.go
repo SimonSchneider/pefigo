@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
 	"github.com/SimonSchneider/goslu/date"
+	"github.com/SimonSchneider/pefigo"
 	"github.com/SimonSchneider/pefigo/internal/model"
+	"github.com/ncruces/go-sqlite3/vfs/memdb"
 )
 
 // startupShareAccountUpserts are the two Service calls that save a Startup Share Account's Tax Rate and
@@ -276,5 +279,58 @@ func TestAStartupShareAccountsPageOffersEveryAccountButStartupShareAccountsAsCas
 	}
 	if want := []string{checking.Name, savings.Name}; !slices.Equal(offered, want) {
 		t.Errorf("expected %v offered as Cash Account, got %v", want, offered)
+	}
+}
+
+// Before a share change could have a Cash Account, a sale's total price was never used and nothing
+// checked it, so one may be stored as a negative amount.
+func TestMigratingToCashAccountsStoresWhatASaleBroughtInAsAPositiveAmount(t *testing.T) {
+	ctx := t.Context()
+	conn := memdb.TestDB(t)
+	old, err := model.Open(ctx, migrationsBefore(t, "0034"), "static/migrations", conn)
+	if err != nil {
+		t.Fatalf("open database before Cash Accounts: %v", err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO account (id, name, created_at, updated_at) VALUES ('startup', 'Startup', 0, 0)`,
+		`INSERT INTO startup_share_account (account_id, tax_rate, valuation_discount_factor) VALUES ('startup', 0.3, 0.5)`,
+		`INSERT INTO event (id, name, date, planned, created_at, updated_at) VALUES ('exit', 'Exit', 20000, TRUE, 0, 0)`,
+		`INSERT INTO share_change (id, account_id, date, delta_shares, total_price, created_at, updated_at) VALUES ('bought', 'startup', 18000, 100, 1000, 0, 0)`,
+		`INSERT INTO share_change (id, account_id, date, delta_shares, total_price, created_at, updated_at) VALUES ('refunded', 'startup', 18001, 10, -50, 0, 0)`,
+		`INSERT INTO share_change (id, account_id, date, delta_shares, total_price, created_at, updated_at) VALUES ('sold', 'startup', 18002, -20, 6000, 0, 0)`,
+		`INSERT INTO share_change (id, account_id, date, delta_shares, total_price, event_id, created_at, updated_at) VALUES ('sold-negative', 'startup', 10, -40, -20000, 'exit', 0, 0)`,
+	} {
+		if _, err := old.DB().ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("seed the database before Cash Accounts: %v", err)
+		}
+	}
+	old.DB().Close()
+
+	svc, err := model.Open(ctx, pefigo.StaticEmbeddedFS, "static/migrations", conn)
+	if err != nil {
+		t.Fatalf("migrate to Cash Accounts: %v", err)
+	}
+	t.Cleanup(func() { svc.DB().Close() })
+
+	changes, err := svc.ListShareChanges(ctx, "startup")
+	if err != nil {
+		t.Fatalf("list share changes: %v", err)
+	}
+	got := map[string]float64{}
+	for _, c := range changes {
+		got[c.ID] = c.TotalPrice
+		if c.CashAccountID != "" {
+			t.Errorf("expected %s without a Cash Account, got %q", c.ID, c.CashAccountID)
+		}
+	}
+	// Only the sale stored with a negative total price changes. A purchase's total price is what its
+	// shares cost, so a negative one is left as it is.
+	if want := map[string]float64{"bought": 1000, "refunded": -50, "sold": 6000, "sold-negative": 20000}; !maps.Equal(got, want) {
+		t.Errorf("expected the total prices %v, got %v", want, got)
+	}
+	// The sale can be saved again, as leaving its Event saves it.
+	mustRemoveFromEvent(t, svc, model.EventEntry{Kind: model.EventEntryShareChange, ID: "sold-negative"})
+	if sold, err := svc.GetShareChange(ctx, "sold-negative"); err != nil || sold.EventID != "" || sold.Date != date.Date(20010) || sold.TotalPrice != 20000 {
+		t.Errorf("expected the sale in the Baseline 10 days after the Exit's date, got %+v (%v)", sold, err)
 	}
 }
