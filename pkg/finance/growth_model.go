@@ -191,14 +191,18 @@ func (s *StartupGrowth) Apply(ucfg *uncertain.Config, day date.Date, entities ma
 }
 
 // ChangeShares buys shares for totalPrice, with positive deltaShares, or sells them, with negative. A
-// purchase averages what every share owned cost over the shares then owned. A sale leaves that average
-// as it is for the shares still owned, and soldCost is what the shares sold cost at it.
+// purchase averages what every share owned cost over the shares then owned: nothing per share while
+// none is owned. A sale leaves that average as it is for the shares still owned, and soldCost is what
+// the shares sold cost at it.
 func (s *StartupGrowth) ChangeShares(ucfg *uncertain.Config, deltaShares, totalPrice uncertain.Value) (soldCost uncertain.Value) {
 	owned := s.OwnedShares.Add(ucfg, deltaShares)
 	soldCost = uncertain.NewFixed(0)
 	if delta := deltaShares.Mean(); delta > 0 {
 		cost := s.PurchasePricePerShare.Mul(ucfg, s.OwnedShares).Add(ucfg, totalPrice)
-		s.PurchasePricePerShare = cost.Div(ucfg, owned)
+		s.PurchasePricePerShare = uncertain.NewFixed(0)
+		if owned.Mean() > 0 {
+			s.PurchasePricePerShare = cost.Div(ucfg, owned)
+		}
 	} else if delta < 0 {
 		soldCost = s.PurchasePricePerShare.Mul(ucfg, soldCost.Sub(ucfg, deltaShares))
 	}

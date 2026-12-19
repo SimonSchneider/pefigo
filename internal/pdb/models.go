@@ -210,14 +210,15 @@ type SalaryEnd struct {
 }
 
 type ShareChange struct {
-	ID          string
-	AccountID   string
-	Date        int64
-	DeltaShares float64
-	TotalPrice  float64
-	CreatedAt   int64
-	UpdatedAt   int64
-	EventID     *string
+	ID            string
+	AccountID     string
+	Date          int64
+	DeltaShares   float64
+	TotalPrice    float64
+	CreatedAt     int64
+	UpdatedAt     int64
+	EventID       *string
+	CashAccountID *string
 }
 
 type SpecialDate struct {

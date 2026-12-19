@@ -108,3 +108,125 @@ func TestAnAccountWithAnInvalidTaxRateIsNotSaved(t *testing.T) {
 		t.Errorf("expected no account to be saved, got %v", accs)
 	}
 }
+
+// mustStartupWithChecking are a Startup Share account without share changes and a Checking account.
+func mustStartupWithChecking(t *testing.T, svc *model.Service) (startup, checking model.Account) {
+	t.Helper()
+	startup, checking = mustAccount(t, svc, "Startup"), mustAccount(t, svc, "Checking")
+	mustStartupShareAccount(t, svc, startup.ID, nil, nil)
+	return startup, checking
+}
+
+func TestAShareChangeKeepsItsCashAccountUntilItIsSavedWithoutOne(t *testing.T) {
+	svc := newTestService(t)
+	ctx := t.Context()
+	startup, checking := mustStartupWithChecking(t, svc)
+	sale := model.ShareChangeInput{AccountID: startup.ID, Date: mustParseDate("2027-02-01"), DeltaShares: -40, TotalPrice: 20000, CashAccountID: checking.ID}
+
+	saved, err := svc.UpsertShareChange(ctx, sale)
+	if err != nil {
+		t.Fatalf("save share change: %v", err)
+	}
+	if saved.CashAccountID != checking.ID {
+		t.Errorf("expected the saved share change to have Checking as its Cash Account, got %q", saved.CashAccountID)
+	}
+	if got, err := svc.GetShareChange(ctx, saved.ID); err != nil || got.CashAccountID != checking.ID {
+		t.Errorf("expected the share change to keep Checking as its Cash Account, got %+v (%v)", got, err)
+	}
+
+	sale.ID, sale.CashAccountID = saved.ID, ""
+	if _, err := svc.UpsertShareChange(ctx, sale); err != nil {
+		t.Fatalf("save share change without a Cash Account: %v", err)
+	}
+	if changes, err := svc.ListShareChanges(ctx, startup.ID); err != nil || len(changes) != 1 || changes[0].CashAccountID != "" {
+		t.Errorf("expected the one share change without a Cash Account, got %+v (%v)", changes, err)
+	}
+}
+
+func TestDeletingAShareChangesCashAccountKeepsTheShareChangeWithoutOne(t *testing.T) {
+	svc := newTestService(t)
+	ctx := t.Context()
+	startup, checking := mustStartupWithChecking(t, svc)
+	if _, err := svc.UpsertShareChange(ctx, model.ShareChangeInput{AccountID: startup.ID, Date: mustParseDate("2027-02-01"), DeltaShares: 100, TotalPrice: 1000, CashAccountID: checking.ID}); err != nil {
+		t.Fatalf("save share change: %v", err)
+	}
+
+	if err := svc.DeleteAccount(ctx, checking.ID); err != nil {
+		t.Fatalf("delete Checking: %v", err)
+	}
+
+	changes, err := svc.ListShareChanges(ctx, startup.ID)
+	if err != nil || len(changes) != 1 || changes[0].DeltaShares != 100 || changes[0].CashAccountID != "" {
+		t.Fatalf("expected Startup to keep its 100 shares bought, without a Cash Account, got %+v (%v)", changes, err)
+	}
+}
+
+func TestAShareChangeLeavingItsEventKeepsItsCashAccount(t *testing.T) {
+	svc := newTestService(t)
+	ctx := t.Context()
+	startup, checking := mustStartupWithChecking(t, svc)
+	exit := mustEvent(t, svc, model.EventInput{Name: "Exit", Date: mustParseDate("2028-03-01")})
+	sale, err := svc.UpsertShareChange(ctx, model.ShareChangeInput{AccountID: startup.ID, EventID: exit.ID, DateOffset: days(10), DeltaShares: -40, TotalPrice: 20000, CashAccountID: checking.ID})
+	if err != nil {
+		t.Fatalf("save share change: %v", err)
+	}
+	if sale.EventID != exit.ID || sale.CashAccountID != checking.ID {
+		t.Fatalf("expected the sale in the Exit with Checking as its Cash Account, got %+v", sale)
+	}
+
+	mustRemoveFromEvent(t, svc, model.EventEntry{Kind: model.EventEntryShareChange, ID: sale.ID})
+
+	got, err := svc.GetShareChange(ctx, sale.ID)
+	if err != nil {
+		t.Fatalf("get share change: %v", err)
+	}
+	if got.EventID != "" || got.Date != mustParseDate("2028-03-11") || got.CashAccountID != checking.ID || got.TotalPrice != 20000 {
+		t.Errorf("expected the sale in the Baseline on 2028-03-11, still paid into Checking, got %+v", got)
+	}
+}
+
+func TestAShareChangeWithANegativeTotalPriceOrItsOwnAccountAsCashAccountIsInvalid(t *testing.T) {
+	svc := newTestService(t)
+	ctx := t.Context()
+	startup, checking := mustStartupWithChecking(t, svc)
+	valid := model.ShareChangeInput{AccountID: startup.ID, Date: mustParseDate("2027-02-01"), DeltaShares: -40, TotalPrice: 20000, CashAccountID: checking.ID}
+	invalid := map[string]func(*model.ShareChangeInput){
+		"a negative total price":              func(sc *model.ShareChangeInput) { sc.TotalPrice = -20000 },
+		"its own account as its Cash Account": func(sc *model.ShareChangeInput) { sc.CashAccountID = startup.ID },
+	}
+	for name, change := range invalid {
+		t.Run(name, func(t *testing.T) {
+			inp := valid
+			change(&inp)
+			if _, err := svc.UpsertShareChange(ctx, inp); !errors.Is(err, model.ErrInvalidInput) {
+				t.Fatalf("expected ErrInvalidInput, got %v", err)
+			}
+			if changes, err := svc.ListShareChanges(ctx, startup.ID); err != nil || len(changes) != 0 {
+				t.Errorf("expected no share change to be saved, got %+v (%v)", changes, err)
+			}
+		})
+	}
+	if _, err := svc.UpsertShareChange(ctx, valid); err != nil {
+		t.Fatalf("expected the share change to be saved without them, got %v", err)
+	}
+}
+
+func TestSharesBoughtBackAfterSellingMoreThanWereOwnedCostNothingWhileNoneAreOwned(t *testing.T) {
+	svc := newTestService(t)
+	startup := mustAccount(t, svc, "Startup")
+	mustStartupShareAccount(t, svc, startup.ID,
+		[]model.InvestmentRoundInput{{Date: mustParseDate("2021-01-01"), Valuation: 1e6, PreMoneyShares: 1000}},
+		[]model.ShareChangeInput{
+			{Date: mustParseDate("2021-01-01"), DeltaShares: -10},
+			{Date: mustParseDate("2021-02-01"), DeltaShares: 10, TotalPrice: 100},
+		},
+	)
+
+	page, err := svc.GetAccountEditPageData(t.Context(), startup.ID, nil)
+	if err != nil {
+		t.Fatalf("account edit page: %v", err)
+	}
+	if got := page.DerivedStartupShareSummary; got.SharesOwned != 0 || got.AvgPurchasePricePerShare != 0 {
+		t.Errorf("expected no shares owned, at no cost per share, got %+v", got)
+	}
+}

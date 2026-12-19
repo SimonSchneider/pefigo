@@ -105,3 +105,37 @@ func TestAnOptionFundedByALeftOutAccountIsLeftOutOfTheForecast(t *testing.T) {
 	// The unplanned Sabbatical leaves out Bridge loan and the Option it funds: Startup keeps its 10 shares.
 	expectPoints(t, rec.pointsOf(startup.ID), point(startup.ID, "2021-02-10", 10000), point(startup.ID, "2021-03-10", 10000))
 }
+
+func TestAShareChangeWhoseCashAccountIsLeftOutIsLeftOutOfTheForecast(t *testing.T) {
+	svc := newTestService(t)
+	equity := mustAccountType(t, svc, "Equity", "#ff00ff")
+	startup := mustTypedAccount(t, svc, "Startup", equity.ID)
+	checking := mustAccount(t, svc, "Checking")
+	sabbatical := mustEvent(t, svc, model.EventInput{Name: "Sabbatical", Date: mustParseDate("2021-01-01"), Planned: ptr(false)})
+	bridge := mustEventAccount(t, svc, "Bridge loan", sabbatical.ID)
+	mustStartupShareAccount(t, svc, startup.ID,
+		[]model.InvestmentRoundInput{{Date: mustParseDate("2021-01-01"), Valuation: 1e6, PreMoneyShares: 1000}},
+		[]model.ShareChangeInput{
+			{Date: mustParseDate("2021-01-01"), DeltaShares: 10, TotalPrice: 100, CashAccountID: bridge.ID},
+			{Date: mustParseDate("2021-03-01"), DeltaShares: 20, TotalPrice: 200, CashAccountID: bridge.ID},
+			{Date: mustParseDate("2021-03-05"), DeltaShares: -5, TotalPrice: 5000, CashAccountID: bridge.ID},
+		},
+	)
+	mustSnapshot(t, svc, checking.ID, mustParseDate("2021-02-10"), 100_000)
+
+	rec := forecastWith(t, svc, model.PredictionParams{Duration: ptr(30 * date.Day), Samples: ptr[int64](1), Quantile: ptr(0.0), SnapshotInterval: "*-*-10", GroupBy: model.GroupByNone})
+
+	// The unplanned Sabbatical leaves out Bridge loan, and with it the purchase and the sale it would pay
+	// for and be paid: Startup keeps its 10 shares. Those were bought before the Forecast Start, where
+	// their Cash Account plays no part.
+	expectPoints(t, rec.pointsOf(startup.ID), point(startup.ID, "2021-02-10", 10000), point(startup.ID, "2021-03-10", 10000))
+	expectPoints(t, rec.pointsOf(checking.ID), point(checking.ID, "2021-02-10", 100_000), point(checking.ID, "2021-03-10", 100_000))
+
+	// With the Sabbatical planned, Bridge loan pays the 200 and is paid the 5 000.
+	rec = forecastWith(t, svc, model.PredictionParams{
+		Duration: ptr(30 * date.Day), Samples: ptr[int64](1), Quantile: ptr(0.0), SnapshotInterval: "*-*-10", GroupBy: model.GroupByNone,
+		Placements: model.EventPlacements{sabbatical.ID: {Date: sabbatical.Date}},
+	})
+	expectPoints(t, rec.pointsOf(startup.ID), point(startup.ID, "2021-02-10", 10000), point(startup.ID, "2021-03-10", 25000))
+	expectPoints(t, rec.pointsOf(bridge.ID), point(bridge.ID, "2021-02-10", 0), point(bridge.ID, "2021-03-10", 4800))
+}

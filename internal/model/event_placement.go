@@ -73,7 +73,8 @@ type plans struct {
 	// startupShareAccounts are every Startup Share account, placed or not, by account ID.
 	startupShareAccounts map[string]StartupShareAccount
 	// startupShares are the placed Startup Share accounts, by account ID, with their placed investment
-	// rounds and share changes, and their Options but those funded by a left-out Account.
+	// rounds and share changes, and their Options but those funded by a left-out Account. A share change
+	// whose Cash Account is left out is marked so.
 	startupShares map[string]*startupShares
 }
 
@@ -395,7 +396,8 @@ func placeSalaries(p *plans, stored storedEntries, placed func(eventID *string) 
 
 // placeStartupShares places the Startup Share accounts of stored that p keeps, with the investment
 // rounds and share changes whose Events placed places. An Option funded by a left-out Account is left
-// out with it, as a Transfer Template from it is.
+// out with it, as a Transfer Template from it is. A share change whose Cash Account is left out is
+// marked: a Forecast leaves it out too, unless it is in the Snapshots already (see growthOn).
 func placeStartupShares(p *plans, stored storedEntries, placed func(eventID *string) (date.Date, bool)) {
 	p.startupShareAccounts = make(map[string]StartupShareAccount, len(stored.startupShareAccounts))
 	p.startupShares = make(map[string]*startupShares, len(stored.startupShareAccounts))
@@ -415,7 +417,9 @@ func placeStartupShares(p *plans, stored storedEntries, placed func(eventID *str
 	for _, row := range stored.shareChanges {
 		day, ok := placed(row.EventID)
 		if ss := p.startupShares[row.AccountID]; ok && ss != nil {
-			ss.shareChanges = append(ss.shareChanges, shareChangeFromDB(row, day))
+			c := shareChangeFromDB(row, day)
+			c.cashAccountLeftOut = p.leftOutAccounts[c.CashAccountID]
+			ss.shareChanges = append(ss.shareChanges, c)
 		}
 	}
 	for _, row := range stored.startupShareOptions {

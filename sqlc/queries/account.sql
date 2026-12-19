@@ -310,16 +310,18 @@ INSERT INTO share_change (
     date,
     delta_shares,
     total_price,
+    cash_account_id,
     event_id,
     created_at,
     updated_at
   )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO
 UPDATE
 SET account_id = EXCLUDED.account_id,
   date = EXCLUDED.date,
   delta_shares = EXCLUDED.delta_shares,
   total_price = EXCLUDED.total_price,
+  cash_account_id = EXCLUDED.cash_account_id,
   event_id = EXCLUDED.event_id,
   updated_at = EXCLUDED.updated_at
 RETURNING *;
