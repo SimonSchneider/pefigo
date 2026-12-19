@@ -25,7 +25,15 @@ An account's balance recorded at the start of a day, before that day's Transfers
 _Avoid_: balance record
 
 **Startup Share Account**:
-An account holding shares in a startup. It has no Snapshots: its balance on a day is derived from its latest investment round with shares and a price per share, and its share changes, up to that day. Of several such rounds on one day, the one saved last counts. Without such a round it is 0.
+An account holding shares in a startup. It has no Snapshots: its balance on a day is derived from its latest investment round with shares and a price per share, and its Share Changes, up to that day. Of several such rounds on one day, the one saved last counts. Without such a round it is 0.
+
+**Share Change**:
+A purchase or sale of shares on a Startup Share Account on a day: how many shares, and the total price paid or received for them. The shares owned cost the average of what they were bought for: a purchase averages it over the shares then owned, a sale leaves it as it is, and an exercised option is a purchase at its strike price.
+_Avoid_: share transaction, trade
+
+**Cash Account**:
+The account a Share Change pays its total price from, or is paid it into, less the tax on a sale's gain over what the shares sold cost. Without one a Share Change moves no money, and neither does one on or before the Forecast Start, which is taken to be in the Snapshots.
+_Avoid_: source account, counterpart account
 
 **Uncategorized**:
 The Account Type that accounts without one are grouped under.
