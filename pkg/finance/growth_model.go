@@ -164,11 +164,11 @@ func (s *StartupGrowth) Apply(ucfg *uncertain.Config, day date.Date, entities ma
 		if sc.CashAccountID != "" {
 			cashAccount := mustEntity(entities, sc.CashAccountID)
 			if delta := sc.DeltaShares.Mean(); delta > 0 {
-				cashAccount.balance = cashAccount.balance.Sub(ucfg, sc.TotalPrice)
+				cashAccount.moveAfterGrowth(sc.TotalPrice, true)
 			} else if delta < 0 {
 				// The tax on a sale's gain is paid on the day, out of what the sale brought in.
 				proceeds := s.pricePerShare(ucfg).Mul(ucfg, uncertain.NewFixed(0).Sub(ucfg, sc.DeltaShares))
-				cashAccount.balance = cashAccount.balance.Add(ucfg, s.afterTax(ucfg, proceeds, soldCost))
+				cashAccount.moveAfterGrowth(s.afterTax(ucfg, proceeds, soldCost), false)
 			}
 		}
 		changed = true
@@ -178,7 +178,7 @@ func (s *StartupGrowth) Apply(ucfg *uncertain.Config, day date.Date, entities ma
 		currentPricePerShare := s.Valuation.Div(ucfg, s.TotalShares)
 		if currentPricePerShare.Mean() > opt.StrikePricePerShare.Mean() {
 			strikeCost := opt.StrikePricePerShare.Mul(ucfg, opt.NumShares)
-			sourceAccount.balance = sourceAccount.balance.Sub(ucfg, strikeCost)
+			sourceAccount.moveAfterGrowth(strikeCost, true)
 			s.TotalShares = s.TotalShares.Add(ucfg, opt.NumShares)
 			s.Valuation = s.Valuation.Add(ucfg, strikeCost)
 			// An exercised option buys its shares for the strike price.

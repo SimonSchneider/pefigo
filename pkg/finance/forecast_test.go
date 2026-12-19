@@ -447,3 +447,84 @@ func TestRunForecastCountsAnExercisedOptionsStrikePriceAsWhatItsSharesCost(t *te
 		t.Errorf("expected the startup to be worth %f, got %f", want, reports[0].balances[startup.ID].Mean())
 	}
 }
+
+// A share change or an exercised option moves its money once the day's growth is worked out on every
+// account, so the other account earns nothing that day on what it is paid, and a full day on what it
+// pays. Entities grow in no particular order, so every run is checked: before, the money moved in the
+// middle of them, and the other account grew that day with or without it.
+func TestRunForecastMovesTheMoneyOfShareChangesAndOptionsAfterTheDaysGrowth(t *testing.T) {
+	day := parseDay("2027-02-01")
+	dailyGrowth := math.Pow(1.10, 1.0/365)
+	for name, tc := range map[string]struct {
+		checking float64
+		startup  func(checkingID string) *finance2.Entity
+		want     float64 // checking on 2027-02-02
+	}{
+		// 40 shares at 1,000 less the 11,880 of tax are paid in on the 1st, and grow on the 2nd.
+		"a sale": {
+			checking: 0,
+			startup: func(checkingID string) *finance2.Entity {
+				return startupHolding(finance2.StartupGrowthShareChange{DeltaShares: uncertain.NewFixed(-40), CashAccountID: checkingID})
+			},
+			want: 28_120 * dailyGrowth,
+		},
+		// The 1,000 grow on the 1st, the 400 are paid, and the rest grows on the 2nd.
+		"a purchase": {
+			checking: 1_000,
+			startup: func(checkingID string) *finance2.Entity {
+				return startupHolding(finance2.StartupGrowthShareChange{DeltaShares: uncertain.NewFixed(20), TotalPrice: uncertain.NewFixed(400), CashAccountID: checkingID})
+			},
+			want: (1_000*dailyGrowth - 400) * dailyGrowth,
+		},
+		// The 100,000 grow on the 1st, the strike price of 300 is paid, and the rest grows on the 2nd.
+		"an exercised option": {
+			checking: 100_000,
+			startup: func(checkingID string) *finance2.Entity {
+				startup := startupHolding()
+				startup.GrowthModel.(*finance2.StartupGrowth).Options = map[date.Date][]finance2.StartupGrowthOption{
+					day: {{StrikePricePerShare: uncertain.NewFixed(10), NumShares: uncertain.NewFixed(30), SourceAccountID: checkingID}},
+				}
+				return startup
+			},
+			want: (100_000*dailyGrowth - 300) * dailyGrowth,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for run := range 50 {
+				checking := newAccount("Checking", withBalance(day, uncertain.NewFixed(tc.checking)), withFixedGrowth(uncertain.NewFixed(0.10)))
+				startup := tc.startup(checking.ID)
+
+				reports := runForecast(t, "2027-02-01", "2027-02-03", "*-02-02", mks(*checking, *startup))
+
+				if len(reports) != 1 || !near(reports[0].balances[checking.ID].Mean(), tc.want) {
+					t.Fatalf("run %d: expected checking to hold %f on 2027-02-02, got %v", run, tc.want, reports)
+				}
+			}
+		})
+	}
+}
+
+// Floating-point sums depend on their order: 1e16 less 1 then 2 is not 1e16 less 2 then 1. Two startups
+// paying from one account on one day give one balance however the entities are ordered.
+func TestRunForecastMovesSeveralStartupsMoneyOnADayInOneOrder(t *testing.T) {
+	seen := map[float64]int{}
+	for range 50 {
+		checking := newAccount("Checking", withBalance(parseDay("2027-02-01"), uncertain.NewFixed(1e16)))
+		entities := mks(*checking)
+		for _, price := range []float64{1, 2} {
+			entities = append(entities, *startupHolding(finance2.StartupGrowthShareChange{
+				DeltaShares: uncertain.NewFixed(20), TotalPrice: uncertain.NewFixed(price), CashAccountID: checking.ID,
+			}))
+		}
+
+		reports := runForecast(t, "2027-02-01", "2027-02-02", "*-02-01", entities)
+
+		if len(reports) != 1 {
+			t.Fatalf("expected one report, got %v", reportDays(reports))
+		}
+		seen[reports[0].balances[checking.ID].Mean()]++
+	}
+	if len(seen) != 1 {
+		t.Errorf("expected one balance over 50 runs of the same Forecast, got %v", seen)
+	}
+}
