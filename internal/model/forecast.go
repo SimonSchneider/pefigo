@@ -65,8 +65,9 @@ func (s *Service) loadForecast(ctx context.Context, placements EventPlacements) 
 		startupShares: p.startupShares,
 		sweParams:     sweParams,
 		schedule:      schedule,
-		start:         p.forecastStart,
-		hasStart:      p.hasForecastStart,
+	}
+	if f.start, f.hasStart, err = s.loadForecastStart(ctx); err != nil {
+		return nil, err
 	}
 	// A Startup Share account's balance is derived, so its Snapshots are ignored.
 	for _, row := range snapshotRows {
@@ -95,18 +96,18 @@ func (s *Service) loadForecast(ctx context.Context, placements EventPlacements) 
 // Snapshot of any account but a Startup Share account, whose Snapshots are ignored. ok is false without
 // such a Snapshot: there is no Forecast.
 func (s *Service) loadForecastStart(ctx context.Context) (start date.Date, ok bool, err error) {
-	latest, err := s.q.GetLatestSnapshotDate(ctx)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
-	} else if err != nil {
-		return 0, false, fmt.Errorf("getting the latest snapshot: %w", err)
-	}
 	settings, err := s.GetForecastSettings(ctx)
 	if err != nil {
 		return 0, false, err
 	}
 	if err := settings.checkStartDays(); err != nil {
 		return 0, false, fmt.Errorf("the stored Forecast Settings: %w", err)
+	}
+	latest, err := s.q.GetLatestSnapshotDate(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	} else if err != nil {
+		return 0, false, fmt.Errorf("getting the latest snapshot: %w", err)
 	}
 	return firstForecastStartDay(date.Date(latest), settings.StartDays), true, nil
 }

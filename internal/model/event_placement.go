@@ -76,10 +76,6 @@ type plans struct {
 	// rounds and share changes, and their Options but those funded by a left-out Account. A share change
 	// after the Forecast Start whose Cash Account is left out is left out too.
 	startupShares map[string]*startupShares
-	// forecastStart is the Forecast Start, the same however the Events are placed, and hasForecastStart
-	// is false when there is no Forecast.
-	forecastStart    date.Date
-	hasForecastStart bool
 }
 
 // sortByDayAndID orders entries by the day and ID key gives each: stored offsets don't sort as the days
@@ -202,7 +198,7 @@ func (p *plans) bill(id string) (Bill, bool) {
 // placeEntries places stored as placements say. It knows how to place each type of entry, and
 // nothing about why the Events are placed where they are.
 func placeEntries(events []Event, stored storedEntries, placements EventPlacements) (*plans, error) {
-	p := &plans{leftOutAccounts: make(map[string]bool), forecastStart: stored.forecastStart, hasForecastStart: stored.hasForecastStart}
+	p := &plans{leftOutAccounts: make(map[string]bool)}
 	own := make(map[string]date.Date, len(events))
 	at := make(map[string]date.Date, len(events))
 	for _, ev := range events {
@@ -424,7 +420,7 @@ func placeStartupShares(p *plans, stored storedEntries, placed func(eventID *str
 		day, ok := placed(row.EventID)
 		if ss := p.startupShares[row.AccountID]; ok && ss != nil {
 			c := shareChangeFromDB(row, day)
-			if p.leftOutAccounts[c.CashAccountID] && p.hasForecastStart && c.Date.After(p.forecastStart) {
+			if p.leftOutAccounts[c.CashAccountID] && stored.hasForecastStart && c.Date.After(stored.forecastStart) {
 				continue
 			}
 			ss.shareChanges = append(ss.shareChanges, c)
