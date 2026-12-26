@@ -62,6 +62,15 @@ templ settingsContent(view *model.SettingsView, activeTab string) {
 						class="tab"
 					}
 				>Forecast</a>
+				<a
+					role="tab"
+					href="/settings?tab=export"
+					if activeTab == "export" {
+						class="tab tab-active"
+					} else {
+						class="tab"
+					}
+				>Export</a>
 			</div>
 			switch activeTab {
 				case "categories":
@@ -74,6 +83,8 @@ templ settingsContent(view *model.SettingsView, activeTab string) {
 					@settingsTabSpecialDates(view.SpecialDates)
 				case "forecast":
 					@settingsTabForecast(view)
+				case "export":
+					@settingsTabExport()
 			}
 		</div>
 	</main>
@@ -354,5 +365,20 @@ templ settingsTabForecast(view *model.SettingsView) {
 				</div>
 			</div>
 		</form>
+	</div>
+}
+
+templ settingsTabExport() {
+	<div class="max-w-lg mx-auto">
+		<div class="card bg-base-100 shadow-sm border border-base-300">
+			<div class="card-body">
+				<h3 class="text-sm font-semibold uppercase tracking-wide text-base-content/60 mb-3">Export Data</h3>
+				<p class="text-sm text-base-content/70 mb-4">
+					Download everything you have entered as one JSON file: accounts, Snapshots, transfers, salaries, bills, Events and settings.
+					The file is not encrypted, so keep it somewhere safe.
+				</p>
+				<a href="/settings/export" class="btn btn-primary w-full" download>Export data</a>
+			</div>
+		</div>
 	</div>
 }
