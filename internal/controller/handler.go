@@ -206,6 +206,7 @@ func NewHandler(svc *model.Service, public fs.FS) http.Handler {
 
 	mux.Handle("POST /settings/currency", h.currencySettingsSave())
 	mux.Handle("POST /settings/forecast", h.forecastSettingsSave())
+	mux.Handle("GET /settings/export", h.exportDownload())
 
 	mux.Handle("GET /settings/swe-yearly-params/new", h.sweYearlyParamsNewPage())
 	mux.Handle("GET /settings/swe-yearly-params/{id}/edit", h.sweYearlyParamsEditPage())
@@ -694,6 +695,7 @@ var validTabs = map[string]bool{
 	"swe-yearly-params": true,
 	"special-dates":     true,
 	"forecast":          true,
+	"export":            true,
 }
 
 func (h *Handler) settingsPage() http.Handler {
@@ -707,6 +709,25 @@ func (h *Handler) settingsPage() http.Handler {
 			return fmt.Errorf("getting settings page data: %w", err)
 		}
 		return view.NewView(ctx, w, r).Render(view.Page("Settings", view.PageSettings(data, tab)))
+	})
+}
+
+// exportDownload answers with the stored data as a JSON file to save.
+func (h *Handler) exportDownload() http.Handler {
+	return errHandler(func(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
+		export, err := h.svc.ExportData(ctx)
+		if err != nil {
+			return err
+		}
+		body, err := json.MarshalIndent(export, "", "  ")
+		if err != nil {
+			return fmt.Errorf("encoding the export: %w", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="pefi-%s.json"`, date.Today()))
+		w.Header().Set("Cache-Control", "no-store")
+		_, err = w.Write(body)
+		return err
 	})
 }
 
